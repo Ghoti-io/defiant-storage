@@ -4,7 +4,7 @@ PROJECT := defiant-storage
 BUILD ?= release
 # The version of this library. MINOR_VERSION carries the minor and the patch as
 # one dotted string; the two are split out below for the places that need three
-# separate integers. See CONVENTIONS.md section 4.
+# separate integers.
 MAJOR_VERSION := 0
 MINOR_VERSION := 0.0
 VERSION_MINOR_ONLY := $(word 1,$(subst ., ,$(MINOR_VERSION)))
@@ -64,7 +64,8 @@ endif
 BASE_NAME := lib$(SUITE)-$(PROJECT)$(BRANCH).so
 # The symbol namespace token, from BRANCH, so that the token inside every
 # exported symbol is the same one that names the .pc file, the install directory
-# and the shared library. See CONVENTIONS.md section 4.
+# and the shared library, so that two versions loaded into one process keep
+# their symbols apart.
 LIBVER_SYMBOL := $(shell echo "ghotiio_$(PROJECT)$(BRANCH)" | sed 's/[.-]/_/g')
 
 BASE_NAME_PREFIX := lib$(SUITE)-$(PROJECT)$(BRANCH)
@@ -169,10 +170,10 @@ endif
 # Installation prefix
 #
 # Defaults to the system location chosen above. Override it to install
-# somewhere else - the suite's bootstrap installs every library into a local
+# somewhere else - the suite's install.sh installs every library into a local
 # prefix so that each build resolves its dependencies through pkg-config,
 # exactly as a consumer would, rather than through a second code path that
-# only in-tree builds exercise. See CONVENTIONS.md section 1.
+# only in-tree builds exercise, and so silently rots.
 #
 #     make install PREFIX=/path/to/prefix
 # ---------------------------------------------------------------------------
@@ -242,7 +243,7 @@ CC := cc
 #
 # Building the debug tree needs one flag, because BRANCH becomes `-debug` and
 # CUTIL_PC is derived from it, so pkg-config is asked for a
-# ghoti.io-cutil-debug that only a whole-suite debug bootstrap installs.
+# ghoti.io-cutil-debug that only the whole suite installed with BUILD=debug provides.
 # Override the name and a debug build runs against the ordinary release
 # prefix:
 #
@@ -398,7 +399,7 @@ CUTIL_LIBS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --lib
 # resolution path to fall back to, so this is a hard error naming the fix.
 ifeq ($(strip $(CUTIL_CFLAGS)),)
 ifndef SKIP_DEP_CHECK
-$(error ghoti.io-cutil was not found by pkg-config. Run ./bootstrap.sh at the root of the workspace - two levels up, the directory holding libs/ - to build and install the suite into a local prefix, then pass the same PREFIX here - or point PKG_CONFIG_PATH at the directory holding its .pc file. There is deliberately no sibling-checkout fallback: a second resolution path that only in-tree builds exercise is one that silently rots.)
+$(error ghoti.io-cutil was not found by pkg-config. Install it - the suite's install.sh (https://github.com/Ghoti-io/suite) builds and installs every library in dependency order - and pass the same PREFIX here, or point PKG_CONFIG_PATH at the directory holding its .pc file. There is deliberately no sibling-checkout fallback: a second resolution path that only in-tree builds exercise is one that silently rots.)
 endif
 endif
 INCLUDE += $(CUTIL_CFLAGS)
@@ -410,7 +411,7 @@ TEXT_CFLAGS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --cf
 TEXT_LIBS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs $(TEXT_PC) 2>/dev/null)
 ifeq ($(strip $(TEXT_CFLAGS)),)
 ifndef SKIP_DEP_CHECK
-$(error ghoti.io-text was not found by pkg-config. Run ./bootstrap.sh at the workspace root, then pass the same PREFIX here, or point PKG_CONFIG_PATH at the directory holding its .pc file.)
+$(error ghoti.io-text was not found by pkg-config. Install it - the suite's install.sh (https://github.com/Ghoti-io/suite) builds and installs every library in dependency order - and pass the same PREFIX here, or point PKG_CONFIG_PATH at the directory holding its .pc file.)
 endif
 endif
 ARCHIVE_PC ?= ghoti.io-archive$(BRANCH)
@@ -418,7 +419,7 @@ ARCHIVE_CFLAGS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config -
 ARCHIVE_LIBS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs $(ARCHIVE_PC) 2>/dev/null)
 ifeq ($(strip $(ARCHIVE_CFLAGS)),)
 ifndef SKIP_DEP_CHECK
-$(error ghoti.io-archive was not found by pkg-config. Run ./bootstrap.sh at the workspace root, then pass the same PREFIX here, or point PKG_CONFIG_PATH at the directory holding its .pc file.)
+$(error ghoti.io-archive was not found by pkg-config. Install it - the suite's install.sh (https://github.com/Ghoti-io/suite) builds and installs every library in dependency order - and pass the same PREFIX here, or point PKG_CONFIG_PATH at the directory holding its .pc file.)
 endif
 endif
 INCLUDE += $(TEXT_CFLAGS) $(ARCHIVE_CFLAGS)
@@ -528,9 +529,8 @@ LIBVER_GEN := $(GEN_DIR)/ghoti.io/$(PROJECT)/libver_gen.h
 # for everyone who has built before and fails for everyone who has not, and
 # under -j it is a race rather than a clean failure.
 #
-# CONVENTIONS.md section 6 states the rule and section 12 warns that copying
-# a Makefile copies its defects. This is that: the release rule had it and
-# the ASan, fuzz and test rules did not, so `make test` passed on any warm
+# Copying a Makefile copies its defects too, and this was one: the release
+# rule had it and the ASan, fuzz and test rules did not, so `make test` passed on any warm
 # tree while `make clean && make test-asan` failed on all of them.
 
 # libver_gen.h is regenerated on every build and rewritten only when its content
@@ -549,7 +549,7 @@ $(LIBVER_GEN): force-libver
 	fi
 	@mkdir -p $(@D)
 	@printf '%s\n' \
-		'// Generated by the Makefile. Do not edit; see CONVENTIONS.md section 4.' \
+		'// Generated by the Makefile on every build. Do not edit.' \
 		'#ifndef GHOTI_IO_GDEFSTOR_LIBVER_GEN_H' \
 		'#define GHOTI_IO_GDEFSTOR_LIBVER_GEN_H' \
 		'' \
@@ -745,8 +745,7 @@ check-aliasing: ## Fail if the strict-aliasing warning is not actually armed
 #
 # So ask the compiler instead of the flag list: compile a violation with the
 # real $(CFLAGS) and require the diagnostic. That reads the level the command
-# line resolves to, which no review of the spelling can do. The design is the
-# chron session's.
+# line resolves to, which no review of the spelling can do.
 #
 # The probe pins the level at exactly 1. Measured on it: level 1 reports it,
 # and levels 0, 2 and 3 are all silent.
@@ -765,8 +764,8 @@ check-aliasing: ## Fail if the strict-aliasing warning is not actually armed
 # Written the obvious way, `*(int *)&local`, this gate would pass with the
 # warning at level 3 and certify nothing - row four is reported at every
 # level from 1 up. A later tidy-up that "simplifies" the probe therefore
-# silently removes the only thing it measures. The chron session hit this as
-# a live near-miss in their own control. Measured here rather than argued:
+# silently removes the only thing it measures. A sibling library hit this as
+# a live near-miss in its own control. Measured here rather than argued:
 # with the probe rewritten as `*(int *)&l`, `make
 # EXTRA_CFLAGS=-Wstrict-aliasing=3 check-aliasing` exits 0 - the one case the
 # gate exists to catch, passing green.
@@ -789,7 +788,7 @@ check-aliasing: ## Fail if the strict-aliasing warning is not actually armed
 # second row - a known object through a variable. The first row is no use as a
 # probe at all, since it fires at every level from 1 up. Change the probe if
 # the level ever changes, or the gate silently stops measuring. Axes isolated
-# by the chron and image sessions, reproduced here.
+# in sibling libraries, reproduced here.
 #
 # Two further limits bound what a green run may be said to mean.
 # Level 3 is not blind in general - it catches row four - so this library's
@@ -798,7 +797,7 @@ check-aliasing: ## Fail if the strict-aliasing warning is not actually armed
 # had, eleven times. And nothing catches row five at any level, including 1:
 # a clean run here is not evidence about punning laundered through a void *
 # variable, which is the spelling real code reaches for most readily.
-# Enumerated by the chron session, reproduced here.
+# Enumerated in a sibling library, reproduced here.
 #
 # So a silent probe has three different causes and they want opposite fixes,
 # which is why the failure branch *measures* the cause rather than naming the
@@ -824,7 +823,7 @@ check-aliasing: ## Fail if the strict-aliasing warning is not actually armed
 # exits 1 and prints nothing, and a flag string gcc rejects produces the same
 # empty output from a zero-length variable - so the exit status and a
 # non-empty level are both checked before the number is believed. That trap
-# is the chron session's, hit twice in one hour from opposite directions.
+# was hit in a sibling library twice in one hour, from opposite directions.
 #
 # The clean file is the control and it does two jobs. It must compile *and* be
 # silent: if both files failed for an unrelated reason - a bad -I, a missing
@@ -880,7 +879,7 @@ ifeq ($(OS_NAME), Linux)
 		printf "\033[0;31m\n### Exported symbols missing the $(LIBVER_SYMBOL)_ namespace ###\033[0m\n" >&2; \
 		printf "%s\n" "$$leaked" >&2; \
 		printf "\nEach needs a '#define <name> GHOTIIO_DEFSTOR(<name>)' line in namespace.h.\n" >&2; \
-		printf "See CONVENTIONS.md section 4.\n" >&2; \
+		printf "Without it, two versions loaded into one process bind each other's symbols.\n" >&2; \
 		exit 1; \
 	fi
 	@unexported=$$(find include -name '*.h' -exec awk '/^#if DOXYGEN/{d=1} d==0 && /^[a-z_][A-Za-z0-9_ ]*\**[[:space:]]*gdefstor_[a-z0-9_]+[[:space:]]*\(/{print FILENAME": "$$0} /^#endif/{d=0}' {} + \
@@ -912,7 +911,6 @@ ifeq ($(OS_NAME), Linux)
 		printf "anything, so that the renames in namespace.h are already in effect. A\n" >&2; \
 		printf "header that skips it can name a type before that type has been renamed,\n" >&2; \
 		printf "producing two different types under one spelling.\n" >&2; \
-		printf "See CONVENTIONS.md section 4.\n" >&2; \
 		exit 1; \
 	fi
 	@badguards=$$(find include src -name '*.h' -exec awk 'FNR==1{d=0} !d && /^#ifndef/{print $$2; d=1}' {} + \
@@ -1088,7 +1086,7 @@ UBSAN_CHECKS := undefined,float-cast-overflow
 # assumptions are inert at -O0 and live at -O2, so a UB gate should run at the
 # level that ships. That is true about the *optimiser* and says nothing about
 # what the *sanitizer sees*, and the two weld into one sentence very easily.
-# The text session made that argument, measured it, and withdrew it. Measured
+# A sibling library made that argument, measured it, and withdrew it. Measured
 # again here on this library's own ASAN_CFLAGS, one defect per program so
 # that halting at the first finding cannot hide a later one:
 #
@@ -1440,10 +1438,10 @@ coverage: ## Build instrumented, run the tests, and report line coverage
 # clean. Nothing looks wrong. The contamination is latent in the objects: a
 # later plain `make` finds them newer than their sources, does not rebuild
 # them, and the first time it has any reason to RELINK it produces a .so with
-# three undefined gcov symbols. bootstrap.sh installs that, and every
+# three undefined gcov symbols. An install puts that in the prefix, and every
 # downstream library fails to link.
 #
-# That happened. It broke the shared prefix for the whole workspace and was
+# That happened. It broke a shared prefix for every library built in it and was
 # found by a sibling project failing to link, not by anything here - measured
 # afterwards: instrumented object 3 gcov refs, the .so beside it 0, the same
 # .so after a relink 3.
