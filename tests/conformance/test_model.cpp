@@ -33,6 +33,7 @@
 #include <ghoti.io/cutil/allocator.h>
 #include <ghoti.io/defiant-storage/defiant-storage.h>
 
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -1823,6 +1824,93 @@ GDEFSTOR_Result KeyStoreOpen(const GDEFSTOR_KeyCipher * cipher,
 }
 
 #include "keystore.inc"
+
+// An allocator that looks for a key's hex in every block it is given back. A
+// realloc counts as giving the old block back, since it may move it.
+namespace keyset_watch {
+
+constexpr size_t HEADER = 16;
+struct Watch {
+  std::string secret;
+  size_t found = 0;
+};
+
+static size_t size_of(void * p) {
+  size_t n;
+  std::memcpy(&n, static_cast<char *>(p) - HEADER, sizeof n);
+  return n;
+}
+static void * take(void *, size_t n) {
+  char * raw = static_cast<char *>(std::calloc(1, HEADER + n));
+  if (raw == nullptr) {
+    return nullptr;
+  }
+  std::memcpy(raw, &n, sizeof n);
+  return raw + HEADER;
+}
+static void give(void * ctx, void * p) {
+  if (p == nullptr) {
+    return;
+  }
+  Watch * w = static_cast<Watch *>(ctx);
+  if (std::string(static_cast<char *>(p), size_of(p)).find(w->secret) !=
+      std::string::npos) {
+    w->found++;
+  }
+  std::free(static_cast<char *>(p) - HEADER);
+}
+static void * zeroed(void * ctx, size_t count, size_t size) {
+  return take(ctx, count * size);
+}
+static void * move(void * ctx, void * p, size_t n) {
+  void * q = take(ctx, n);
+  if (q != nullptr && p != nullptr) {
+    std::memcpy(q, p, size_of(p) < n ? size_of(p) : n);
+    give(ctx, p);
+  }
+  return q;
+}
+
+} // namespace keyset_watch
+
+TEST(KeySetEncode, ABlockLeftByGrowthHoldsNoKey) {
+  uint8_t key[32];
+  std::memset(key, 0xa7, sizeof key);
+  keyset_watch::Watch watch;
+  for (size_t i = 0; i < sizeof key; i++) {
+    watch.secret += "a7";
+  }
+  GDEFSTOR_Allocator a{};
+  a.ctx = &watch;
+  a.malloc_fn = keyset_watch::take;
+  a.calloc_fn = keyset_watch::zeroed;
+  a.realloc_fn = keyset_watch::move;
+  a.free_fn = keyset_watch::give;
+  // Enough rows that the buffer grows many times after the first key is in it.
+  std::vector<std::string> names;
+  for (int i = 0; i < 40; i++) {
+    names.push_back("name-" + std::to_string(100 + i));
+  }
+  std::vector<GDEFSTOR_KeyRow> rows;
+  for (const std::string & name : names) {
+    GDEFSTOR_KeyRow r{};
+    r.kind = GDEFSTOR_KEYROW_SECRET;
+    r.name = name.data();
+    r.name_len = name.size();
+    r.bytes = key;
+    r.len = sizeof key;
+    rows.push_back(r);
+  }
+  uint8_t * out = nullptr;
+  size_t len = 0;
+  ASSERT_EQ(GDEFSTOR_OK,
+      gdefstor_keyset_encode(&a, 1, rows.data(), rows.size(), &out, &len));
+  EXPECT_NE(std::string(reinterpret_cast<char *>(out), len).find(watch.secret),
+      std::string::npos);
+  EXPECT_EQ(0u, watch.found);
+  watch.secret = "not in any block"; // the caller's copy is the caller's
+  keyset_watch::give(&watch, out);
+}
 
 /* AD-34: a struct with a size member is accepted at exactly its own size. The
  * two here are the backends a store and a key store are opened over

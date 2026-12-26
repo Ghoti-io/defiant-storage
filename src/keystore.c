@@ -512,6 +512,33 @@ static GDEFSTOR_Result rows_ok(const GDEFSTOR_KeyRow * rows, size_t count) {
 
 static const char HEXD[] = "0123456789abcdef";
 
+/* gdefstor_buf_append() for a buffer that holds key material. Its own growth is
+ * a realloc, which may move the block and leave the old one as it was, so room
+ * is made here first: a new block, a copy, and the old one wiped. */
+static GDEFSTOR_Result secret_append(char ** buf, size_t * len, size_t * cap,
+    const GDEFSTOR_Allocator * alloc, const char * s, size_t n) {
+  if (n != 0 && *len < SIZE_MAX - n - 1 && *len + n + 1 > *cap) {
+    size_t need = *len + n + 1;
+    size_t grown = *cap == 0 ? 64 : *cap;
+    char * next;
+    while (grown < need) {
+      grown = grown > SIZE_MAX / 2 ? need : grown * 2;
+    }
+    next = (char *)gcu_allocator_malloc(alloc, grown);
+    if (next == NULL) {
+      return GDEFSTOR_ERR_OOM;
+    }
+    if (*buf != NULL) {
+      memcpy(next, *buf, *len + 1);
+      wipe_bytes((uint8_t *)*buf, *cap);
+      gcu_allocator_free(alloc, *buf);
+    }
+    *buf = next;
+    *cap = grown;
+  }
+  return gdefstor_buf_append(buf, len, cap, alloc, s, n);
+}
+
 GDEFSTOR_Result gdefstor_keyset_encode(const GDEFSTOR_Allocator * allocator,
     int64_t taken_ms, const GDEFSTOR_KeyRow * rows, size_t count,
     uint8_t ** out_bytes, size_t * out_len) {
@@ -536,24 +563,24 @@ GDEFSTOR_Result gdefstor_keyset_encode(const GDEFSTOR_Allocator * allocator,
   if (kn <= 0 || (size_t)kn >= sizeof line) {
     return GDEFSTOR_ERR_INTERNAL;
   }
-  rc = gdefstor_buf_append(&buf, &len, &cap, alloc, line, (size_t)kn);
+  rc = secret_append(&buf, &len, &cap, alloc, line, (size_t)kn);
   for (i = 0; rc == GDEFSTOR_OK && i < count; i++) {
     const GDEFSTOR_KeyRow * r = &rows[i];
     const char * w = kind_word(r->kind);
-    rc = gdefstor_buf_append(&buf, &len, &cap, alloc, w, strlen(w));
+    rc = secret_append(&buf, &len, &cap, alloc, w, strlen(w));
     if (rc == GDEFSTOR_OK) {
-      rc = gdefstor_buf_append(&buf, &len, &cap, alloc, " ", 1);
+      rc = secret_append(&buf, &len, &cap, alloc, " ", 1);
     }
     if (rc == GDEFSTOR_OK) {
-      rc = gdefstor_buf_append(&buf, &len, &cap, alloc, r->name, r->name_len);
+      rc = secret_append(&buf, &len, &cap, alloc, r->name, r->name_len);
     }
     if (rc == GDEFSTOR_OK) {
-      rc = gdefstor_buf_append(&buf, &len, &cap, alloc, " ", 1);
+      rc = secret_append(&buf, &len, &cap, alloc, " ", 1);
     }
     if (rc == GDEFSTOR_OK && r->kind == GDEFSTOR_KEYROW_LEDGER) {
       kn = snprintf(line, sizeof line, "%lld", (long long)r->when_ms);
       rc = kn > 0 && (size_t)kn < sizeof line
-               ? gdefstor_buf_append(&buf, &len, &cap, alloc, line, (size_t)kn)
+               ? secret_append(&buf, &len, &cap, alloc, line, (size_t)kn)
                : GDEFSTOR_ERR_INTERNAL;
     } else {
       size_t b;
@@ -561,11 +588,11 @@ GDEFSTOR_Result gdefstor_keyset_encode(const GDEFSTOR_Allocator * allocator,
         char h[2];
         h[0] = HEXD[r->bytes[b] >> 4];
         h[1] = HEXD[r->bytes[b] & 0x0f];
-        rc = gdefstor_buf_append(&buf, &len, &cap, alloc, h, 2);
+        rc = secret_append(&buf, &len, &cap, alloc, h, 2);
       }
     }
     if (rc == GDEFSTOR_OK) {
-      rc = gdefstor_buf_append(&buf, &len, &cap, alloc, "\n", 1);
+      rc = secret_append(&buf, &len, &cap, alloc, "\n", 1);
     }
   }
   if (rc != GDEFSTOR_OK) {
