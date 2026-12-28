@@ -1107,10 +1107,42 @@ TEST_F(ModelShared, ANewLanguageNeedNotTranslateAnything) {
   EXPECT_EQ((std::vector<std::string>{"en"}), Langs("c1"));
 }
 
-/* Seeded multilingual histories (saves of some languages, removals, reverts)
- * checked against a model written here, apart from the library: every
- * language's tree at every revision, the languages each revision touched,
- * and queries that bind each language, with a filter and a sort. */
+TEST_F(ModelShared, OneSaveOfSourceAndTranslationAgreesWithItself) {
+  Node fr = Translation("fr");
+  fr.Set("code", Text("X1"));
+  fr.kids["lines"][1].Set("sku", Text("b"));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("c1", 1, {{"fr", &fr}}));
+  /* The source reorders, edits a shared value and removes an item; the
+   * translation still states what it read. The source's order and values
+   * stand, and what names the removed item is left out. */
+  Node old = In("c1", "fr");
+  Node en = In("c1", "en");
+  std::vector<Node> & lines = en.kids["lines"];
+  en.Set("code", Text("X2"));
+  std::swap(lines[0], lines[1]);
+  lines.pop_back();
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("c1", 2, {{"en", &en}, {"fr", &old}}));
+  Node got = In("c1", "fr");
+  EXPECT_EQ("X2", got.vals["code"].b);
+  ASSERT_EQ(2u, got.kids["lines"].size());
+  EXPECT_EQ("b", got.kids["lines"][0].vals["sku"].b);
+  EXPECT_EQ("a", got.kids["lines"][1].vals["sku"].b);
+  EXPECT_EQ("fr", got.kids["lines"][0].vals["label"].b);
+}
+
+TEST_F(ModelShared, ALanguageEmptiedIsStillALanguage) {
+  Node fr = Translation("fr");
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("c1", 1, {{"fr", &fr}}));
+  Node none;
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("c1", 2, {{"fr", &none}}));
+  EXPECT_EQ((std::vector<std::string>{"en", "fr"}), Langs("c1"));
+  Node got = In("c1", "fr");
+  EXPECT_EQ(0u, got.vals.count("title"));
+  EXPECT_EQ("X1", got.vals["code"].b);
+  ASSERT_EQ(3u, got.kids["lines"].size());
+  EXPECT_EQ(0u, got.kids["lines"][0].vals.count("label"));
+}
+
 /* ---- the sweep ------------------------------------------------------------ */
 
 class ModelLanguageSweep : public ModelLanguage {};
@@ -1348,6 +1380,10 @@ inline Node Followed(Node n) {
   return n;
 }
 
+/* Seeded multilingual histories (saves of some languages, removals, reverts)
+ * checked against a model written here, apart from the library: every
+ * language's tree at every revision, the languages each revision touched,
+ * and queries that bind each language, with a filter and a sort. */
 class ModelSharedSweep : public ModelShared {};
 
 TEST_F(ModelSharedSweep, SeededHistoriesAgreeWithAModel) {
