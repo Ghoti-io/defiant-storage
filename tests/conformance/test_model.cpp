@@ -66,6 +66,7 @@ struct Ver {
   uint64_t to = 0;
   std::vector<OVal> vals;
   std::string lang;
+  uint64_t srev = 0; /* the source revision, 0 but for a translation */
 };
 
 struct Rev {
@@ -105,6 +106,7 @@ struct Ent {
   int64_t created = 0;
   uint64_t revision = 0;
   uint64_t last_item = 0;
+  std::string source; /* the source language, set once by revision 1 */
   std::vector<State> states;
   std::vector<Rev> revs;
   std::vector<Ver> versions; /* truth */
@@ -209,6 +211,8 @@ GDEFSTOR_ModelEntity lend(const Ent & e) {
   m.created_ms = e.created;
   m.revision = e.revision;
   m.last_item = e.last_item;
+  m.source_language = e.source.data();
+  m.source_language_len = e.source.size();
   m.published = e.published;
   m.deleted = e.deleted;
   return m;
@@ -229,6 +233,7 @@ GDEFSTOR_Result visit_item(const GDEFSTOR_ModelVisitor * v, uint64_t row,
   m.value_count = vals.size();
   m.language = x.lang.data();
   m.language_len = x.lang.size();
+  m.source_revision = x.srev;
   return v->item(v->ctx, row, &m);
 }
 
@@ -454,6 +459,7 @@ static GDEFSTOR_Result s_apply(void * ctx, void * txn,
     v.from = n;
     v.to = 0;
     v.lang.assign(m.language, m.language_len);
+    v.srev = m.source_revision;
     for (size_t k = 0; k < m.value_count; k++) {
       v.vals.push_back(own(m.values[k]));
     }
@@ -465,7 +471,10 @@ static GDEFSTOR_Result s_apply(void * ctx, void * txn,
     bool indexed = false;
     /* A blind row indexes a version this same apply writes. */
     for (size_t k = 0; k < a->insert_count; k++) {
-      indexed |= a->inserts[k].item == m.item;
+      const GDEFSTOR_ModelItem & i = a->inserts[k];
+      indexed |= i.item == m.item &&
+          std::string(i.language, i.language_len) ==
+              std::string(m.language, m.language_len);
     }
     if (!indexed || m.valid_from != n || m.mac == nullptr) {
       return GDEFSTOR_ERR_INTERNAL;
@@ -496,6 +505,12 @@ static GDEFSTOR_Result s_apply(void * ctx, void * txn,
   e.revs.push_back(r);
   e.revision = n;
   e.last_item = a->last_item;
+  if (a->source_language_len != 0) {
+    if (!e.source.empty()) {
+      return GDEFSTOR_ERR_INTERNAL; /* set once */
+    }
+    e.source.assign(a->source_language, a->source_language_len);
+  }
   t.ents[a->row - 1] = e;
   return GDEFSTOR_OK;
 }
@@ -813,6 +828,8 @@ static GDEFSTOR_Result s_blind_history(void * ctx, const char * t, size_t tl,
       h.version = b.version;
       h.language = b.lang.data();
       h.language_len = b.lang.size();
+      h.source_language = e.source.data();
+      h.source_language_len = e.source.size();
       GDEFSTOR_Result rc = fn(fn_ctx, &h);
       if (rc != GDEFSTOR_OK) {
         return rc;
@@ -852,6 +869,8 @@ static GDEFSTOR_Result s_subject_lookup(void * ctx, const char * t, size_t tl,
         h.valid_to = x.to;
         h.language = x.lang.data();
         h.language_len = x.lang.size();
+        h.source_language = e.source.data();
+        h.source_language_len = e.source.size();
         GDEFSTOR_Result rc = fn(fn_ctx, &h);
         if (rc != GDEFSTOR_OK) {
           return rc;
@@ -892,7 +911,8 @@ static GDEFSTOR_Result s_blind_put(void * ctx, void * txn,
   Ent & e = t.ents[row - 1];
   std::vector<Blind> kept;
   for (const Blind & b : e.blinds) {
-    if (!(b.item == m->item && b.from == m->valid_from && b.field == m->field)) {
+    if (!(b.item == m->item && b.from == m->valid_from && b.field == m->field &&
+            b.lang == std::string(m->language, m->language_len))) {
       kept.push_back(b);
     }
   }

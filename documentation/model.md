@@ -59,6 +59,13 @@ Money is a decimal, never a float.
   transaction (AD-15); until it is built, `gdefstor_type_index_state()` reads
   the field `GDEFSTOR_INDEX_INDEXING`, then `GDEFSTOR_INDEX_READY`, and
   queries on it answer the same throughout.
+- `TRANSLATABLE`: a scalar field whose value is written per language. It may
+  not be a group, sit inside a per-language field, or be the subject field of
+  a personal one. It may be turned on later, never off.
+- `PER_LANGUAGE`: a `MULTIPLE` field, scalar or group, for which a language
+  may keep a list of its own; a boolean column of the enclosing group, the
+  field's marker, records that it does. It may not be nested in another
+  per-language field or also be `TRANSLATABLE`, and it never changes.
 - `PERSONAL` (AD-19): the value is ciphertext the caller made, stored with
   the subject's public id. The port never sees a key or a plaintext and
   compares the stored bytes, so a caller that re-encrypts an unchanged
@@ -77,7 +84,8 @@ Declaring is additive. `gdefstor_type_declare()` takes the whole desired tree:
   in history and in the current tree, but no save can change it (a tree may
   restate it unchanged, or leave it out, which keeps it);
 - a retired field named again, unchanged, comes back with its data;
-- a different type, scale, `MULTIPLE`, `PERSONAL` or subject is
+- a different type, scale, `MULTIPLE`, `PERSONAL`, `PER_LANGUAGE` or subject,
+  or `TRANSLATABLE` turned off, is
   `GDEFSTOR_ERR_UNSUPPORTED`: that is a new field and a conversion. A retired
   field keeps its name, so it cannot come back as another type either;
 - `REQUIRED` and `INDEXED` may change;
@@ -223,6 +231,12 @@ revision. `gdefstor_entity_history()` lists revisions (each with the
 languages it changed) and state changes. `gdefstor_entity_diff()` lists the
 items added, changed (values, parent, order) and removed between two
 revisions, revision 0 being the empty tree, each naming its language.
+
+## The source language
+
+Revision 1 records the record's source language: the language of the one tree
+marked `is_source`, or of the only tree. A later save or draft may mark only
+that language. It reads back on the entity, on a draft and on search hits.
 
 ## Drafts
 
@@ -497,8 +511,11 @@ A field the type does not have, or a value of the wrong shape, is
 **`defiant-draft/1`**, a stored draft, written by the port:
 
 ```json
-{"format":"defiant-draft/1","languages":{"de":{"format":"defiant-tree/1","root":{...}},"fr":{...}}}
+{"format":"defiant-draft/1","languages":{"de":{"format":"defiant-tree/1","root":{...}},"fr":{...}},"source":"fr"}
 ```
+
+`source` names the language among them that the caller marked as the record's
+source, and is left out when none is marked.
 
 The languages in ascending byte order, each once, each value the
 `defiant-tree/1` document the caller put, byte for byte (spaces around it

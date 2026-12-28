@@ -63,6 +63,11 @@ typedef enum GDEFSTOR_FieldType {
 /** A field flag: personal data (AD-19). The value is ciphertext the caller
  * made, stored with its subject; the port never sees a key or a plaintext. */
 #define GDEFSTOR_FIELD_PERSONAL 0x8u
+/** A field flag: a scalar whose value differs between languages. */
+#define GDEFSTOR_FIELD_TRANSLATABLE 0x10u
+/** A field flag: a multiple field whose list of items each language has of
+ * its own (::GDEFSTOR_FIELD_MULTIPLE, scalar or group). */
+#define GDEFSTOR_FIELD_PER_LANGUAGE 0x20u
 
 /**
  * @brief One typed value. Borrowed for the call that takes it.

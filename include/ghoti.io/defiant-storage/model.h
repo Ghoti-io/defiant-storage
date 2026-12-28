@@ -195,10 +195,19 @@ typedef struct GDEFSTOR_TypeSpec {
  * that is new is added; a stored field the spec leaves out is retired (its
  * data stays readable, and stays in the current tree, but nothing can write
  * it); a retired field the spec names again, unchanged, is restored. A field
- * whose type, scale, ::GDEFSTOR_FIELD_MULTIPLE, ::GDEFSTOR_FIELD_PERSONAL or
- * subject differ from what is stored is refused with
- * ::GDEFSTOR_ERR_UNSUPPORTED: that is a new field and a conversion (AD-15).
- * REQUIRED and INDEXED may change. A spec equal to what is stored writes
+ * whose type, scale, ::GDEFSTOR_FIELD_MULTIPLE, ::GDEFSTOR_FIELD_PERSONAL,
+ * ::GDEFSTOR_FIELD_PER_LANGUAGE or subject differ from what is stored is
+ * refused with ::GDEFSTOR_ERR_UNSUPPORTED: that is a new field and a
+ * conversion (AD-15). So is turning ::GDEFSTOR_FIELD_TRANSLATABLE off;
+ * turning it on is accepted, and the values already stored are the source
+ * language's. REQUIRED and INDEXED may change.
+ *
+ * ::GDEFSTOR_FIELD_TRANSLATABLE is for a scalar field, single or multiple,
+ * that is not inside a ::GDEFSTOR_FIELD_PER_LANGUAGE field and that no
+ * personal field names as its subject. ::GDEFSTOR_FIELD_PER_LANGUAGE is for a
+ * ::GDEFSTOR_FIELD_MULTIPLE field, scalar or group, that is not inside another
+ * per-language field and is not also translatable. A declaration that breaks
+ * one of these is ::GDEFSTOR_ERR_INVALID. A spec equal to what is stored writes
  * nothing.
  *
  * @return ::GDEFSTOR_OK, ::GDEFSTOR_ERR_INVALID (a name, a type or a shape
@@ -266,6 +275,10 @@ typedef struct GDEFSTOR_FieldInfo {
    * 0, the one column of its own group. A GROUP: UINT32_MAX. Stable. */
   uint32_t column;
   uint32_t in_group;        ///< The group holding the field (its parent's, or 0).
+  /** A ::GDEFSTOR_FIELD_PER_LANGUAGE field: the column of the enclosing group,
+   * a boolean, that says a language has a list of its own. Otherwise
+   * UINT32_MAX. Stable. */
+  uint32_t marker;
 } GDEFSTOR_FieldInfo;
 
 /**
@@ -373,6 +386,9 @@ typedef struct GDEFSTOR_TreeItem {
   size_t field_len;      ///< Its length.
   double order;          ///< A read tree: its stored order key. A built tree: 0.
   size_t value_count;    ///< Values set on it.
+  /** A read tree: the source-language revision a translation item was made
+   * from (GDEFSTOR_LanguageTree::source_revision), else 0. */
+  uint64_t source_revision;
 } GDEFSTOR_TreeItem;
 
 /**
@@ -494,6 +510,10 @@ typedef struct GDEFSTOR_EntityInfo {
   uint64_t revision;        ///< The newest revision, which is the current one; 0 for none.
   int published;            ///< The newest state.
   int deleted;              ///< The newest state (a soft delete).
+  /** The language of its source tree, written with revision 1; empty for an
+   * entity with no revision. */
+  const char * source_language;
+  size_t source_language_len; ///< Its length.
 } GDEFSTOR_EntityInfo;
 
 /**
@@ -549,6 +569,16 @@ typedef struct GDEFSTOR_LanguageTree {
   /** The language's whole new tree, or NULL to remove the language: every
    * item of it is closed, and it has no tree from this revision on. */
   const GDEFSTOR_Tree * tree;
+  /** Non-zero marks the source language. On revision 1 exactly one tree of
+   * the save is marked, or the save has one tree, which is the source.
+   * Afterwards only the stored source may be marked (it need not be), else
+   * ::GDEFSTOR_ERR_INVALID. */
+  int is_source;
+  /** The source revision the translation rows of this tree were made from: 0
+   * records this save's revision on each translation row it changes, others
+   * keep theirs; otherwise every translation row of the tree records it (at
+   * most the new revision, else ::GDEFSTOR_ERR_INVALID). */
+  uint64_t source_revision;
 } GDEFSTOR_LanguageTree;
 
 /**
@@ -743,6 +773,9 @@ typedef enum GDEFSTOR_DiffKind {
 #define GDEFSTOR_DIFF_PARENT 0x2u
 /** A changed item has another order key. */
 #define GDEFSTOR_DIFF_ORDER 0x4u
+/** A changed item records another source revision
+ * (GDEFSTOR_TreeItem::source_revision). */
+#define GDEFSTOR_DIFF_SOURCE_REVISION 0x8u
 
 /** One item of a difference. Pointers are valid until the diff is freed. */
 typedef struct GDEFSTOR_DiffItem {
@@ -788,6 +821,9 @@ typedef struct GDEFSTOR_DraftTree {
   size_t language_len;    ///< Its length.
   const uint8_t * json;   ///< The language's whole tree, `defiant-tree/1`.
   size_t json_len;        ///< Its length.
+  /** Non-zero marks the source language, as GDEFSTOR_LanguageTree::is_source.
+   * A draft for a reserved id that holds trees marks one, or holds one tree. */
+  int is_source;
 } GDEFSTOR_DraftTree;
 
 /**
@@ -829,6 +865,9 @@ typedef struct GDEFSTOR_DraftInfo {
   size_t language_count;  ///< Its languages: gdefstor_draft_tree() reads each.
   const char * schema;    ///< Its schema stamp, as put (never empty).
   size_t schema_len;      ///< Its length.
+  /** The source language the draft marks, or empty when it marks none. */
+  const char * source_language;
+  size_t source_language_len; ///< Its length.
 } GDEFSTOR_DraftInfo;
 
 /**

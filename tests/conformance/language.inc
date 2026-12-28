@@ -24,10 +24,8 @@
  * The language axis of the entity port (model.h, "Languages"; story S6a2):
  * one item tree per language, one revision history for all of them, and a
  * query that reads one language. Included by model.inc, inside its namespace,
- * so every backend runs it. The rules stated here are the design's
- * (notes/defiant-storage/ENTITY-STORAGE-DESIGN.md, "Languages"), and the
- * sweep at the end checks seeded multilingual histories against a model
- * written apart from the library.
+ * so every backend runs it. The sweep at the end checks seeded multilingual
+ * histories against a model written apart from the library.
  */
 
 const char * const kArticle = "site.article";
@@ -70,6 +68,8 @@ class ModelLanguage : public ModelSave {
       x.language = l.first.data();
       x.language_len = l.first.size();
       x.tree = l.second == nullptr ? nullptr : Build(*l.second);
+      /* A record's first revision names its source: the first listed. */
+      x.is_source = base == 0 && langs.size() > 1 && lt.empty();
       trees.push_back(const_cast<GDEFSTOR_Tree *>(x.tree));
       lt.push_back(x);
     }
@@ -585,8 +585,14 @@ TEST_F(ModelLanguage, ADraftHoldsEveryLanguageItChanges) {
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, InWrite([&](GDEFSTOR_Write * w) {
     return gdefstor_draft_put(w, nullptr, 0, "a1", 2, 2, kStamp, kStampLen, t, 2);
   }));
-  /* A reserved id: the entity and its two trees in one revision. */
+  /* A reserved id: the entity and its two trees in one revision, one of
+   * them marked as the source. */
   t[1].language = "de";
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, InWrite([&](GDEFSTOR_Write * w) {
+    return gdefstor_draft_put(w, kArticle, std::strlen(kArticle), "a9", 2, 0,
+        kStamp, kStampLen, t, 2);
+  }));
+  t[0].is_source = 1;
   ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
     return gdefstor_draft_put(w, kArticle, std::strlen(kArticle), "a9", 2, 0,
         kStamp, kStampLen,
@@ -598,6 +604,210 @@ TEST_F(ModelLanguage, ADraftHoldsEveryLanguageItChanges) {
   EXPECT_EQ(1u, rev);
   EXPECT_EQ((std::vector<std::string>{"de", "fr"}), Langs("a9"));
   gdefstor_type_free(type);
+}
+
+/* The source language is recorded with the first revision and only there. */
+TEST_F(ModelLanguage, TheFirstRevisionRecordsTheSourceLanguage) {
+  auto source = [&](const std::string & pid) {
+    GDEFSTOR_Entity * e = nullptr;
+    EXPECT_EQ(GDEFSTOR_OK, gdefstor_entity_get(store, kTenant, 2, pid.data(),
+        pid.size(), &e));
+    GDEFSTOR_EntityInfo info;
+    std::memset(&info, 0, sizeof info);
+    info.size = sizeof info;
+    EXPECT_EQ(GDEFSTOR_OK, gdefstor_entity_info(e, &info));
+    std::string out(info.source_language == nullptr ? ""
+        : info.source_language, info.source_language_len);
+    gdefstor_entity_free(e);
+    return out;
+  };
+  /* Two trees of a first revision, @p marks saying which are marked. */
+  auto first = [&](const std::string & pid, unsigned marks) {
+    Node en = Article("Hello", 1);
+    Node fr = Article("Bonjour", 1);
+    std::vector<GDEFSTOR_Tree *> trees = {Build(en), Build(fr)};
+    GDEFSTOR_LanguageTree lt[2];
+    std::memset(lt, 0, sizeof lt);
+    lt[0].size = sizeof lt[0];
+    lt[0].language = "en";
+    lt[0].language_len = 2;
+    lt[0].tree = trees[0];
+    lt[1] = lt[0];
+    lt[1].language = "fr";
+    lt[1].tree = trees[1];
+    lt[0].is_source = (marks & 1u) != 0;
+    lt[1].is_source = (marks & 2u) != 0;
+    GDEFSTOR_RevisionMeta m = Meta();
+    GDEFSTOR_Result rc = InWrite([&](GDEFSTOR_Write * w) {
+      return gdefstor_entity_save_languages(w, pid.data(), pid.size(), 0, &m,
+          lt, 2, nullptr);
+    });
+    for (GDEFSTOR_Tree * t : trees) {
+      gdefstor_tree_free(t);
+    }
+    return rc;
+  };
+  ASSERT_EQ(GDEFSTOR_OK, Create(kArticle, "a1"));
+  EXPECT_EQ("", source("a1"));
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, first("a1", 0));
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, first("a1", 3));
+  ASSERT_EQ(GDEFSTOR_OK, first("a1", 2));
+  EXPECT_EQ("fr", source("a1"));
+  /* A later save marks the stored source, or nothing. */
+  Node en = Article("Hello again", 1);
+  GDEFSTOR_Tree * t = Build(en);
+  GDEFSTOR_LanguageTree lt;
+  std::memset(&lt, 0, sizeof lt);
+  lt.size = sizeof lt;
+  lt.language = "en";
+  lt.language_len = 2;
+  lt.tree = t;
+  lt.is_source = 1;
+  GDEFSTOR_RevisionMeta m = Meta("u1", 2000);
+  auto save = [&]() {
+    return InWrite([&](GDEFSTOR_Write * w) {
+      return gdefstor_entity_save_languages(w, "a1", 2, 1, &m, &lt, 1,
+          nullptr);
+    });
+  };
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, save());
+  lt.is_source = 0;
+  EXPECT_EQ(GDEFSTOR_OK, save());
+  gdefstor_tree_free(t);
+  EXPECT_EQ("fr", source("a1"));
+  /* The only tree of a first revision is the source without a mark. */
+  ASSERT_EQ(GDEFSTOR_OK, Create(kArticle, "a2"));
+  Node de = Article("Hallo", 1);
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("a2", 0, {{"de", &de}}));
+  EXPECT_EQ("de", source("a2"));
+}
+
+/* A draft of a reserved id says which of its trees is the source. */
+TEST_F(ModelLanguage, ADraftCarriesTheSourceLanguage) {
+  std::string json;
+  {
+    GDEFSTOR_Type * type = nullptr;
+    ASSERT_EQ(GDEFSTOR_OK, gdefstor_type_get(store, kTenant, 2, kArticle,
+        std::strlen(kArticle), &type));
+    GDEFSTOR_Tree * t = Build(Article("x", 1));
+    uint8_t * j = nullptr;
+    size_t len = 0;
+    ASSERT_EQ(GDEFSTOR_OK, gdefstor_tree_to_json(type, t, &j, &len));
+    json.assign(reinterpret_cast<const char *>(j), len);
+    gdefstor_bytes_free(nullptr, j);
+    gdefstor_tree_free(t);
+    gdefstor_type_free(type);
+  }
+  GDEFSTOR_DraftTree t[2];
+  std::memset(t, 0, sizeof t);
+  t[0].size = sizeof t[0];
+  t[0].language = "de";
+  t[0].language_len = 2;
+  t[0].json = reinterpret_cast<const uint8_t *>(json.data());
+  t[0].json_len = json.size();
+  t[1] = t[0];
+  t[1].language = "fr";
+  t[1].is_source = 1;
+  ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
+    return gdefstor_draft_put(w, kArticle, std::strlen(kArticle), "a9", 2, 0,
+        kStamp, kStampLen, t, 2);
+  }));
+  GDEFSTOR_Draft * d = nullptr;
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_draft_get(store, kTenant, 2, "a9", 2, &d));
+  GDEFSTOR_DraftInfo info;
+  std::memset(&info, 0, sizeof info);
+  info.size = sizeof info;
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_draft_info(d, &info));
+  EXPECT_EQ("fr", std::string(info.source_language, info.source_language_len));
+  for (size_t i = 0; i < 2; i++) {
+    GDEFSTOR_DraftTree got;
+    std::memset(&got, 0, sizeof got);
+    got.size = sizeof got;
+    ASSERT_EQ(GDEFSTOR_OK, gdefstor_draft_tree(d, i, &got));
+    EXPECT_EQ(std::string(got.language, got.language_len) == "fr",
+        got.is_source != 0);
+  }
+  gdefstor_draft_free(d);
+  GDEFSTOR_RevisionMeta m = Meta();
+  ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
+    return gdefstor_draft_apply(w, "a9", 2, &m, nullptr);
+  }));
+  GDEFSTOR_Entity * e = nullptr;
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_entity_get(store, kTenant, 2, "a9", 2, &e));
+  GDEFSTOR_EntityInfo einfo;
+  std::memset(&einfo, 0, sizeof einfo);
+  einfo.size = sizeof einfo;
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_entity_info(e, &einfo));
+  EXPECT_EQ("fr",
+      std::string(einfo.source_language, einfo.source_language_len));
+  gdefstor_entity_free(e);
+}
+
+/* TRANSLATABLE and PER_LANGUAGE: what a declaration may say, what may change,
+ * and that a stored type holding them loads. */
+TEST_F(ModelLanguage, TheTranslationFlagsAreCheckedAndStored) {
+  const unsigned tr = GDEFSTOR_FIELD_TRANSLATABLE;
+  const unsigned per = GDEFSTOR_FIELD_PER_LANGUAGE;
+  const unsigned many = GDEFSTOR_FIELD_MULTIPLE;
+  const int text = GDEFSTOR_FIELD_TEXT;
+  auto refused = [&](std::vector<Field> fields) {
+    return Declare("site.bad", fields);
+  };
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID,
+      refused({G("g", tr, {F("a", text)})}));
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, refused({F("a", text, per)}));
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, refused({F("a", text, per | tr | many)}));
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID,
+      refused({G("g", many | per, {F("a", text, tr)})}));
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID,
+      refused({G("g", many | per, {F("a", text, per | many)})}));
+  Field secret = F("secret", text, GDEFSTOR_FIELD_PERSONAL);
+  secret.subject = "who";
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID,
+      refused({F("who", GDEFSTOR_FIELD_REFERENCE, tr), secret}));
+
+  std::vector<Field> fields = {F("title", text, tr), F("note", text),
+      F("tags", text, many | per),
+      G("parts", many | per, {F("heading", text)})};
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.page", fields));
+  GDEFSTOR_Type * type = nullptr;
+  ASSERT_EQ(GDEFSTOR_OK,
+      gdefstor_type_get(store, kTenant, 2, "site.page", 9, &type));
+  size_t markers = 0;
+  for (size_t i = 0; i < gdefstor_type_field_count(type); i++) {
+    GDEFSTOR_FieldInfo f;
+    std::memset(&f, 0, sizeof f);
+    f.size = sizeof f;
+    ASSERT_EQ(GDEFSTOR_OK, gdefstor_type_field(type, i, &f));
+    std::string path(f.path, f.path_len);
+    bool per_field = path == "tags" || path == "parts";
+    EXPECT_EQ(per_field, f.marker != UINT32_MAX) << path;
+    EXPECT_EQ(per_field, (f.flags & per) != 0) << path;
+    EXPECT_EQ(path == "title", (f.flags & tr) != 0) << path;
+    markers += f.marker != UINT32_MAX;
+  }
+  gdefstor_type_free(type);
+  EXPECT_EQ(2u, markers);
+  /* The same declaration again reads the stored one and writes nothing. */
+  std::string before = Dump(GDEFSTOR_MODEL_TRUTH);
+  EXPECT_EQ(GDEFSTOR_OK, Declare("site.page", fields));
+  EXPECT_EQ(before, Dump(GDEFSTOR_MODEL_TRUTH));
+  /* A record of the type saves and reads. */
+  ASSERT_EQ(GDEFSTOR_OK, Create("site.page", "p1"));
+  Node n;
+  n.Set("title", Text("t")).Add("tags", One(Text("a")));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("p1", 0, {{"en", &n}}));
+  EXPECT_EQ(NoIds(n), NoIds(In("p1", "en")));
+  /* translatable may turn on, never off; per language never changes. */
+  auto with = [&](unsigned note, unsigned title, unsigned tags) {
+    return Declare("site.page", {F("title", text, title),
+        F("note", text, note), F("tags", text, tags),
+        G("parts", many | per, {F("heading", text)})});
+  };
+  EXPECT_EQ(GDEFSTOR_ERR_UNSUPPORTED, with(0, 0, many | per));
+  EXPECT_EQ(GDEFSTOR_ERR_UNSUPPORTED, with(0, tr, many));
+  EXPECT_EQ(GDEFSTOR_OK, with(tr, tr, many | per));
+  EXPECT_EQ(GDEFSTOR_ERR_UNSUPPORTED, with(0, tr, many | per));
 }
 
 TEST_F(ModelLanguage, TagsAreCheckedAndComparedByBytes) {
@@ -697,6 +907,7 @@ TEST_F(ModelLanguageBlind, BlindRowsAndSubjectsNameTheirLanguage) {
   lt[0].language_len = 2;
   lt[0].tree = trees[0];
   lt[1] = lt[0];
+  lt[0].is_source = 1;
   lt[1].language = "fr";
   lt[1].tree = trees[1];
   GDEFSTOR_RevisionMeta m = Meta();

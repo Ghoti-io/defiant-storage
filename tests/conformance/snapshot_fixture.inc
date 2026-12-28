@@ -302,6 +302,7 @@ inline GDEFSTOR_Result SaveTrees(GDEFSTOR_Store * s, const char * tenant,
     x.language = p.first;
     x.language_len = std::strlen(p.first);
     x.tree = p.second;
+    x.is_source = base == 0 && trees.size() > 1 && lt.empty();
     lt.push_back(x);
   }
   GDEFSTOR_RevisionMeta m = Meta("u1", when, why);

@@ -96,6 +96,8 @@ typedef struct GDEFSTOR_MField {
   uint32_t in_group;  /* the group holding it */
   uint32_t columns;   /* GROUP: the columns its group has had */
   size_t depth;       /* groups enclosing it */
+  uint32_t marker;    /* PER_LANGUAGE: its column in in_group; else
+                       * GDEFSTOR_NO_ID */
 } GDEFSTOR_MField;
 
 struct GDEFSTOR_Type {
@@ -113,6 +115,31 @@ struct GDEFSTOR_Type {
   uint32_t * col_base;    /* [group]: the first entry of col_field for it */
   size_t * col_field;     /* the field of each column of each group */
 };
+
+/* Whether the column of group @p group whose entry in col_field is @p f is the
+ * marker of a per-language field: a boolean saying a language has a list of
+ * its own, whatever the field's type, and never personal. (A per-language
+ * field's own items are in another group, its column 0.) */
+static inline int gdefstor_model_marker(const GDEFSTOR_MField * f,
+    uint32_t group) {
+  return (f->flags & GDEFSTOR_FIELD_PER_LANGUAGE) != 0 && group == f->in_group;
+}
+
+/* What that column of group @p group holds: @p f, or, for a marker, @p tmp
+ * made into the boolean it is. */
+static inline const GDEFSTOR_MField * gdefstor_model_column(
+    const GDEFSTOR_MField * f, uint32_t group, GDEFSTOR_MField * tmp) {
+  if (!gdefstor_model_marker(f, group)) {
+    return f;
+  }
+  *tmp = *f;
+  tmp->type = GDEFSTOR_FIELD_BOOLEAN;
+  tmp->scale = 0;
+  tmp->flags = 0;
+  tmp->subject = NULL;
+  tmp->subject_len = 0;
+  return tmp;
+}
 
 /* A blind-index MAC, held by value (no allocation): a tree's, or one read
  * back from a backend's blind row. */
@@ -137,6 +164,7 @@ typedef struct GDEFSTOR_TreeNode {
   char * field;
   size_t field_len;
   double order;
+  uint64_t source_revision; /* a read tree: GDEFSTOR_TreeItem's */
   GDEFSTOR_TreeVal * vals;
   size_t nvals;
   size_t capvals;
@@ -235,6 +263,7 @@ typedef struct GDEFSTOR_DraftPart {
   size_t lang_len;
   size_t off;
   size_t len;
+  int is_source; /* the document's "source" names it */
 } GDEFSTOR_DraftPart;
 
 /* The draft document (`defiant-draft/1`, model.md) of @p count trees already

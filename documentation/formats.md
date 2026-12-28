@@ -65,14 +65,15 @@ order of name.
 
 ```json
 {"type":"shop.order","entities":[{"id":"o1","order":3,"creator":"u2","created_ms":120,
-  "revision":4,"last_item":9,"states":[{"published":true,"deleted":false,"actor":"u1","when_ms":5000}]}]}
+  "revision":4,"last_item":9,"source":"en","states":[{"published":true,"deleted":false,"actor":"u1","when_ms":5000}]}]}
 ```
 
 The entities of the type in byte order of public id. `order` is the entity's
 place among the tenant's entities (1, 2, 3 ... across every type), the order
 its internal row had; rows themselves are internal (AD-34) and are given out
 afresh on import, in this order. `revision` is its newest revision (0 for an
-entity never saved), `last_item` the highest item id it has given out, and
+entity never saved), `last_item` the highest item id it has given out,
+`source` its source language (empty for an entity never saved), and
 `states` its state history, oldest first.
 
 **`model/<hex of type>/<hex of public id>.json`**, one per entity, after its
@@ -83,9 +84,9 @@ and item versions. It says its format first; a member without it is
 ```json
 {"format":"defiant-revision/1","type":"shop.order","id":"o1",
  "revisions":[{"revision":1,"commit":1,"who":"u1","when_ms":1000,"why":"first","languages":"en","schema":"shop/1"}],
- "items":[{"lang":"en","group":0,"item":1,"parent":0,"order":"0000000000000000","from":1,"to":2,
+ "items":[{"lang":"en","group":0,"item":1,"parent":0,"order":"0000000000000000","from":1,"to":2,"srev":0,
            "values":{"number":"A-1","total":"19.99","paid":false,"note":{"@c":"01fe","@s":"subj1"}}},
-          {"lang":"en","group":2,"item":4,"parent":1,"order":"3ff0000000000000","from":1,"to":0,
+          {"lang":"en","group":2,"item":4,"parent":1,"order":"3ff0000000000000","from":1,"to":0,"srev":0,
            "values":{"sku":"a","qty":1,"price":"5.00"}}]}
 ```
 
@@ -99,7 +100,8 @@ language, by group, item and `from`: `group` is the group number of the
 declaration (0 the root group), `item` and `parent` the stable item ids,
 `order` the order key's IEEE-754 bits in 16 hex digits (exact, and no locale
 in it), `from` and `to` the version's `valid_from` and `valid_to` (0 while it
-is open). `values` names each value by its field's name in that group and
+is open), `srev` the source revision a translation was made from (else 0).
+`values` names each value by its field's name in that group and
 spells it as `defiant-tree/1` does (model.md); a column with no value is left
 out.
 

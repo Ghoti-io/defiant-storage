@@ -41,8 +41,10 @@ static const char * const type_names[] = {"", "text", "integer", "decimal",
 
 #define KNOWN_FLAGS                                                           \
   (GDEFSTOR_FIELD_MULTIPLE | GDEFSTOR_FIELD_REQUIRED | GDEFSTOR_FIELD_INDEXED | \
-      GDEFSTOR_FIELD_PERSONAL)
-/* What a redeclaration may change. Everything else is what the values mean. */
+      GDEFSTOR_FIELD_PERSONAL | GDEFSTOR_FIELD_TRANSLATABLE | \
+      GDEFSTOR_FIELD_PER_LANGUAGE)
+/* What a redeclaration may change. Everything else is what the values mean,
+ * except that TRANSLATABLE may also be turned on (merge_group()). */
 #define MUTABLE_FLAGS (GDEFSTOR_FIELD_REQUIRED | GDEFSTOR_FIELD_INDEXED)
 
 static int same_span(const char * a, size_t an, const char * b, size_t bn) {
@@ -247,6 +249,17 @@ static GDEFSTOR_Result finalize(GDEFSTOR_Type * t) {
     const GDEFSTOR_MField * f = &t->f[i];
     uint32_t grp;
     uint32_t col;
+    if ((f->flags & GDEFSTOR_FIELD_PER_LANGUAGE) != 0) {
+      if ((f->flags & GDEFSTOR_FIELD_MULTIPLE) == 0 ||
+          f->marker >= t->group_ncols[f->in_group] ||
+          t->col_field[t->col_base[f->in_group] + f->marker] !=
+              GDEFSTOR_NONE) {
+        return GDEFSTOR_ERR_CORRUPT;
+      }
+      t->col_field[t->col_base[f->in_group] + f->marker] = i;
+    } else if (f->marker != GDEFSTOR_NO_ID) {
+      return GDEFSTOR_ERR_CORRUPT;
+    }
     if (f->type == GDEFSTOR_FIELD_GROUP) {
       continue;
     }
@@ -290,7 +303,7 @@ static GDEFSTOR_Type * type_new(const GDEFSTOR_Allocator * alloc,
 /* ---- checking a spec ----------------------------------------------------- */
 
 static GDEFSTOR_Result check_spec(const GDEFSTOR_FieldSpec * fields,
-    size_t count, size_t depth, size_t * total) {
+    size_t count, size_t depth, int in_list, size_t * total) {
   size_t i;
   size_t j;
   if (count > 0 && fields == NULL) {
@@ -302,6 +315,8 @@ static GDEFSTOR_Result check_spec(const GDEFSTOR_FieldSpec * fields,
   for (i = 0; i < count; i++) {
     const GDEFSTOR_FieldSpec * s = &fields[i];
     unsigned personal;
+    int per_language;
+    int translatable;
     if (s->size != sizeof(GDEFSTOR_FieldSpec) ||
         !gdefstor_model_name_ok(s->name, s->name_len) ||
         s->type < GDEFSTOR_FIELD_TEXT || s->type > GDEFSTOR_FIELD_GROUP ||
@@ -323,6 +338,15 @@ static GDEFSTOR_Result check_spec(const GDEFSTOR_FieldSpec * fields,
       return GDEFSTOR_ERR_INVALID;
     }
     personal = s->flags & GDEFSTOR_FIELD_PERSONAL;
+    per_language = (s->flags & GDEFSTOR_FIELD_PER_LANGUAGE) != 0;
+    translatable = (s->flags & GDEFSTOR_FIELD_TRANSLATABLE) != 0;
+    /* A per-language field is a list, holds no other, and is not also
+     * translatable; a translatable field is a value of its own. */
+    if ((per_language && ((s->flags & GDEFSTOR_FIELD_MULTIPLE) == 0 ||
+                             in_list || translatable)) ||
+        (translatable && (in_list || s->type == GDEFSTOR_FIELD_GROUP))) {
+      return GDEFSTOR_ERR_INVALID;
+    }
     if (s->type == GDEFSTOR_FIELD_GROUP) {
       GDEFSTOR_Result rc;
       /* A group holds values only through its fields. */
@@ -333,7 +357,8 @@ static GDEFSTOR_Result check_spec(const GDEFSTOR_FieldSpec * fields,
       if (depth + 1 > GDEFSTOR_MODEL_MAX_DEPTH) {
         return GDEFSTOR_ERR_LIMIT;
       }
-      rc = check_spec(s->children, s->child_count, depth + 1, total);
+      rc = check_spec(s->children, s->child_count, depth + 1,
+          in_list || per_language, total);
       if (rc != GDEFSTOR_OK) {
         return rc;
       }
@@ -363,8 +388,8 @@ static GDEFSTOR_Result check_spec(const GDEFSTOR_FieldSpec * fields,
         if (j != i && same_span(r->name, r->name_len, s->subject,
                           s->subject_len)) {
           if (r->type != GDEFSTOR_FIELD_REFERENCE ||
-              (r->flags & (GDEFSTOR_FIELD_MULTIPLE | GDEFSTOR_FIELD_PERSONAL)) !=
-                  0) {
+              (r->flags & (GDEFSTOR_FIELD_MULTIPLE | GDEFSTOR_FIELD_PERSONAL |
+                              GDEFSTOR_FIELD_TRANSLATABLE)) != 0) {
             return GDEFSTOR_ERR_INVALID;
           }
           found = 1;
@@ -460,6 +485,7 @@ static GDEFSTOR_Result add_new(Merge * m, const GDEFSTOR_FieldSpec * s,
   f.id = m->t->next_id;
   f.group = GDEFSTOR_NO_ID;
   f.column = GDEFSTOR_NO_ID;
+  f.marker = GDEFSTOR_NO_ID;
   if (m->t->next_id == UINT32_MAX) {
     return GDEFSTOR_ERR_LIMIT;
   }
@@ -473,6 +499,12 @@ static GDEFSTOR_Result add_new(Merge * m, const GDEFSTOR_FieldSpec * s,
     }
   } else {
     rc = take_column(m, parent, &f.column);
+    if (rc != GDEFSTOR_OK) {
+      return rc;
+    }
+  }
+  if ((s->flags & GDEFSTOR_FIELD_PER_LANGUAGE) != 0) {
+    rc = take_column(m, parent, &f.marker);
     if (rc != GDEFSTOR_OK) {
       return rc;
     }
@@ -536,12 +568,15 @@ static GDEFSTOR_Result merge_group(Merge * m, size_t old_parent,
     }
     /* What a value means may not change: that is a new field (AD-15). */
     if (s->type != o->type || s->scale != o->scale ||
-        (s->flags & ~MUTABLE_FLAGS) != (o->flags & ~MUTABLE_FLAGS) ||
+        (s->flags & ~(MUTABLE_FLAGS | GDEFSTOR_FIELD_TRANSLATABLE)) !=
+            (o->flags & ~(MUTABLE_FLAGS | GDEFSTOR_FIELD_TRANSLATABLE)) ||
+        (o->flags & ~s->flags & GDEFSTOR_FIELD_TRANSLATABLE) != 0 ||
         !same_subject(o, s)) {
       return GDEFSTOR_ERR_UNSUPPORTED;
     }
     copy.retired = 0;
-    copy.flags = (o->flags & ~MUTABLE_FLAGS) | (s->flags & MUTABLE_FLAGS);
+    copy.flags = (o->flags & ~MUTABLE_FLAGS) |
+                 (s->flags & (MUTABLE_FLAGS | GDEFSTOR_FIELD_TRANSLATABLE));
     rc = push_field(m->t, &m->cap, &copy, &at);
     if (rc == GDEFSTOR_OK && o->type == GDEFSTOR_FIELD_GROUP) {
       rc = merge_group(m, i, s->children, s->child_count, at);
@@ -573,6 +608,24 @@ static GDEFSTOR_Result merge_group(Merge * m, size_t old_parent,
     }
   }
   return GDEFSTOR_OK;
+}
+
+/* Whether a personal field names a translatable field as its subject. */
+static int subject_translatable(const GDEFSTOR_Type * t) {
+  size_t i;
+  size_t j;
+  for (i = 0; i < t->n; i++) {
+    const GDEFSTOR_MField * p = &t->f[i];
+    for (j = 0; p->subject != NULL && j < t->n; j++) {
+      const GDEFSTOR_MField * r = &t->f[j];
+      if (r->parent == p->parent &&
+          (r->flags & GDEFSTOR_FIELD_TRANSLATABLE) != 0 &&
+          same_span(r->name, r->name_len, p->subject, p->subject_len)) {
+        return 1;
+      }
+    }
+  }
+  return 0;
 }
 
 /* ---- the stored text ----------------------------------------------------- */
@@ -640,6 +693,10 @@ static void put_fields(Text * w, const GDEFSTOR_Type * t, size_t parent) {
     put_num(w, f->group == GDEFSTOR_NO_ID ? -1 : (long long)f->group);
     put(w, ",\"column\":");
     put_num(w, f->column == GDEFSTOR_NO_ID ? -1 : (long long)f->column);
+    if ((f->flags & GDEFSTOR_FIELD_PER_LANGUAGE) != 0) {
+      put(w, ",\"marker\":");
+      put_num(w, (long long)f->marker);
+    }
     if (f->type == GDEFSTOR_FIELD_GROUP) {
       put(w, ",\"columns\":");
       put_num(w, (long long)f->columns);
@@ -746,6 +803,11 @@ static GDEFSTOR_Result parse_fields(GDEFSTOR_Type * t, size_t * cap,
       return GDEFSTOR_ERR_CORRUPT;
     }
     f.scale = (int)u;
+    f.marker = GDEFSTOR_NO_ID;
+    if ((f.flags & GDEFSTOR_FIELD_PER_LANGUAGE) != 0 &&
+        get_u32(o, "marker", 0, &f.marker) != GDEFSTOR_OK) {
+      return GDEFSTOR_ERR_CORRUPT;
+    }
     if ((f.flags & ~KNOWN_FLAGS) != 0 ||
         (f.type == GDEFSTOR_FIELD_DECIMAL ? u > GDEFSTOR_MODEL_MAX_SCALE
                                            : u != 0)) {
@@ -907,7 +969,7 @@ GDEFSTOR_Result gdefstor_type_declare(GDEFSTOR_Write * write,
       spec->name_len > write->limits.max_type_bytes) {
     return GDEFSTOR_ERR_INVALID;
   }
-  rc = check_spec(spec->fields, spec->field_count, 0, &total);
+  rc = check_spec(spec->fields, spec->field_count, 0, 0, &total);
   if (rc != GDEFSTOR_OK) {
     return rc;
   }
@@ -939,6 +1001,10 @@ GDEFSTOR_Result gdefstor_type_declare(GDEFSTOR_Write * write,
   }
   rc = merge_group(&m, GDEFSTOR_NONE, spec->fields, spec->field_count,
       GDEFSTOR_NONE);
+  if (rc == GDEFSTOR_OK && subject_translatable(m.t)) {
+    /* A retired personal field still names its subject. */
+    rc = GDEFSTOR_ERR_INVALID;
+  }
   if (rc == GDEFSTOR_OK) {
     rc = finalize(m.t);
     /* finalize() checks a stored declaration; one the merge made that it
@@ -1030,6 +1096,7 @@ GDEFSTOR_Result gdefstor_type_field(const GDEFSTOR_Type * type, size_t index,
   out->group = f->group;
   out->column = f->type == GDEFSTOR_FIELD_GROUP ? GDEFSTOR_NO_ID : f->column;
   out->in_group = f->in_group;
+  out->marker = f->marker;
   return GDEFSTOR_OK;
 }
 

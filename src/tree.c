@@ -276,6 +276,7 @@ GDEFSTOR_Result gdefstor_tree_item(const GDEFSTOR_Tree * tree, size_t index,
   out->field_len = n->field_len;
   out->order = n->order;
   out->value_count = n->nvals;
+  out->source_revision = n->source_revision;
   return GDEFSTOR_OK;
 }
 
@@ -946,6 +947,8 @@ GDEFSTOR_Result gdefstor_model_json_ok(const GDEFSTOR_Allocator * alloc,
 
 #define DRAFT_HEAD "{\"format\":\"defiant-draft/1\",\"languages\":{"
 #define DRAFT_NAME "{\"format\":\"defiant-draft/"
+/* After the languages, when one is marked the source. */
+#define DRAFT_SOURCE ",\"source\":\""
 
 GDEFSTOR_Result gdefstor_model_draft_pack(const GDEFSTOR_Allocator * alloc,
     const GDEFSTOR_DraftTree * const * trees, size_t count, uint8_t ** out,
@@ -978,7 +981,24 @@ GDEFSTOR_Result gdefstor_model_draft_pack(const GDEFSTOR_Allocator * alloc,
     }
   }
   if (rc == GDEFSTOR_OK) {
-    rc = gdefstor_buf_append(&buf, &len, &cap, alloc, "}}", 2);
+    rc = gdefstor_buf_append(&buf, &len, &cap, alloc, "}", 1);
+  }
+  for (i = 0; rc == GDEFSTOR_OK && i < count; i++) {
+    if (!trees[i]->is_source) {
+      continue;
+    }
+    rc = gdefstor_buf_append(&buf, &len, &cap, alloc, DRAFT_SOURCE,
+        strlen(DRAFT_SOURCE));
+    if (rc == GDEFSTOR_OK) {
+      rc = gdefstor_buf_append(&buf, &len, &cap, alloc, trees[i]->language,
+          trees[i]->language_len);
+    }
+    if (rc == GDEFSTOR_OK) {
+      rc = gdefstor_buf_append(&buf, &len, &cap, alloc, "\"", 1);
+    }
+  }
+  if (rc == GDEFSTOR_OK) {
+    rc = gdefstor_buf_append(&buf, &len, &cap, alloc, "}", 1);
   }
   if (rc == GDEFSTOR_OK && len > GDEFSTOR_MODEL_MAX_DRAFT_BYTES) {
     rc = GDEFSTOR_ERR_LIMIT;
@@ -1113,7 +1133,31 @@ GDEFSTOR_Result gdefstor_model_draft_unpack(const GDEFSTOR_Allocator * alloc,
       break;
     }
   }
-  if (rc == GDEFSTOR_OK && (at + 1 != len || json[at] != '}')) {
+  if (rc == GDEFSTOR_OK && len - at >= strlen(DRAFT_SOURCE) &&
+      memcmp(json + at, DRAFT_SOURCE, strlen(DRAFT_SOURCE)) == 0) {
+    /* The source is one of the languages. */
+    size_t tag = at + strlen(DRAFT_SOURCE);
+    size_t end = tag;
+    size_t i;
+    int found = 0;
+    while (end < len && json[end] != '"') {
+      end += 1;
+    }
+    for (i = 0; end < len && i < n; i++) {
+      if (same_span((const char *)json + tag, end - tag, v[i].lang,
+              v[i].lang_len)) {
+        v[i].is_source = 1;
+        found = 1;
+      }
+    }
+    if (found) {
+      at = end + 1;
+    } else {
+      rc = GDEFSTOR_ERR_CORRUPT;
+    }
+  }
+  if (rc == GDEFSTOR_OK &&
+      (at >= len || at + 1 != len || json[at] != '}')) {
     rc = GDEFSTOR_ERR_CORRUPT;
   }
   if (rc != GDEFSTOR_OK) {

@@ -193,6 +193,8 @@ typedef struct Ent {
   uint64_t last_item;
   int published;
   int deleted;
+  char source[GDEFSTOR_MODEL_MAX_LANGUAGE_BYTES]; /* revision 1's language */
+  size_t source_len;                              /* 0 before it */
 } Ent;
 
 static void ent_release(const GDEFSTOR_Allocator * alloc, Ent * e) {
@@ -214,6 +216,13 @@ static GDEFSTOR_Result catch_entity(void * ctx, const GDEFSTOR_ModelEntity * e) 
   if (c->seen) {
     return GDEFSTOR_ERR_INTERNAL;
   }
+  /* An entity has a source language from its first revision on. */
+  if ((e->revision != 0) != (e->source_language_len != 0) ||
+      (e->source_language_len != 0 &&
+          !gdefstor_model_lang_ok(e->source_language,
+              e->source_language_len))) {
+    return GDEFSTOR_ERR_CORRUPT;
+  }
   o->type = gdefstor_dup(c->alloc, e->type, e->type_len);
   o->pid = gdefstor_dup(c->alloc, e->public_id, e->public_id_len);
   o->creator = gdefstor_dup(c->alloc, e->creator, e->creator_len);
@@ -230,6 +239,10 @@ static GDEFSTOR_Result catch_entity(void * ctx, const GDEFSTOR_ModelEntity * e) 
   o->last_item = e->last_item;
   o->published = e->published != 0;
   o->deleted = e->deleted != 0;
+  if (e->source_language_len != 0) {
+    memcpy(o->source, e->source_language, e->source_language_len);
+  }
+  o->source_len = e->source_language_len;
   c->seen = 1;
   return GDEFSTOR_OK;
 }
@@ -274,6 +287,7 @@ typedef struct Item {
   uint64_t to;
   GDEFSTOR_Value * vals;
   size_t nvals;
+  uint64_t srev;
   char lang[GDEFSTOR_MODEL_MAX_LANGUAGE_BYTES];
   size_t lang_len;
 } Item;
@@ -509,6 +523,7 @@ static GDEFSTOR_Result catch_item(void * ctx, uint64_t row,
   o->order = i->order;
   o->from = i->valid_from;
   o->to = i->valid_to;
+  o->srev = i->source_revision;
   memcpy(o->lang, i->language, i->language_len);
   o->lang_len = i->language_len;
   if (i->value_count > 0) {
@@ -869,6 +884,8 @@ GDEFSTOR_Result gdefstor_entity_info(const GDEFSTOR_Entity * entity,
   out->revision = entity->e.revision;
   out->published = entity->e.published;
   out->deleted = entity->e.deleted;
+  out->source_language = entity->e.source;
+  out->source_language_len = entity->e.source_len;
   return GDEFSTOR_OK;
 }
 
@@ -943,6 +960,7 @@ typedef struct Tgt {
   GDEFSTOR_Value * cols;  /* by column; bytes borrowed from the tree or base */
   GDEFSTOR_BlindVal * bl; /* by column, when the save keeps blind rows */
   uint32_t ncols;
+  uint64_t srev;          /* the version's source revision */
   size_t base;            /* the current version it continues, or NONE */
 } Tgt;
 
@@ -1364,6 +1382,7 @@ static GDEFSTOR_Result carry_retired(Save * s) {
       s->t[nt].base = j;
       s->t[nt].order = k->order;
       s->t[nt].has_order = 1;
+      s->t[nt].srev = k->srev;
       for (c = 0; c < s->t[nt].ncols; c++) {
         s->t[nt].cols[c] = *base_col(k, c);
       }
@@ -1632,7 +1651,8 @@ static GDEFSTOR_Result assign_orders(Save * s) {
 
 static int item_same(const Save * s, const Tgt * x, const Item * b) {
   uint32_t c;
-  if (b->parent != parent_id(s, x) || b->order != x->order) {
+  if (b->parent != parent_id(s, x) || b->order != x->order ||
+      (s->revert && b->srev != x->srev)) {
     return 0;
   }
   for (c = 0; c < x->ncols; c++) {
@@ -1669,6 +1689,7 @@ static void carry_blind(Save * s) {
       const GDEFSTOR_BlindVal * was;
       if (x->bl[c].set || x->cols[c].type == 0 ||
           (f->flags & GDEFSTOR_FIELD_PERSONAL) == 0 ||
+          gdefstor_model_marker(f, x->group) ||
           !gdefstor_model_value_equal(&x->cols[c], base_col(b, c))) {
         continue;
       }
@@ -1687,7 +1708,8 @@ static void blinds_of(Save * s, const Tgt * x, int count_only, size_t * n) {
     const GDEFSTOR_MField * f = col_field(s->type, x->group, c);
     GDEFSTOR_ModelBlind * o;
     if (!x->bl[c].set || x->cols[c].type == 0 ||
-        (f->flags & GDEFSTOR_FIELD_PERSONAL) == 0) {
+        (f->flags & GDEFSTOR_FIELD_PERSONAL) == 0 ||
+        gdefstor_model_marker(f, x->group)) {
       continue;
     }
     if (count_only) {
@@ -1752,6 +1774,7 @@ static GDEFSTOR_Result diff_rows(Save * s) {
     ins->order = x->order;
     ins->values = x->cols;
     ins->value_count = x->ncols;
+    ins->source_revision = x->srev;
     ins->language = s->lang;
     ins->language_len = s->lang_len;
     s->ninsert += 1;
@@ -1875,6 +1898,8 @@ typedef struct Multi {
   size_t cap;
   uint64_t next_item;  /* the last item id given out, across languages */
   Langs now;           /* the languages the entity has a tree in now */
+  /* Before revision 1: the tree of the save that is the source language. */
+  const GDEFSTOR_LanguageTree * source;
 } Multi;
 
 static void multi_release(Multi * m) {
@@ -2064,6 +2089,7 @@ static GDEFSTOR_Result multi_revert(Multi * m, const char * lang,
       }
       s->t[ti].has_order = 1;
       s->t[ti].order = x->order;
+      s->t[ti].srev = x->srev;
       for (c = 0; c < s->t[ti].ncols; c++) {
         s->t[ti].cols[c] = *base_col(x, c);
       }
@@ -2073,7 +2099,7 @@ static GDEFSTOR_Result multi_revert(Multi * m, const char * lang,
         const GDEFSTOR_MField * f = col_field(type, x->group, c);
         const GDEFSTOR_BlindVal * was;
         if ((f->flags & GDEFSTOR_FIELD_PERSONAL) == 0 ||
-            s->t[ti].cols[c].type == 0) {
+            gdefstor_model_marker(f, x->group) || s->t[ti].cols[c].type == 0) {
           continue;
         }
         was = blind_of(old, x->item, x->from, f->id);
@@ -2263,6 +2289,10 @@ static GDEFSTOR_Result multi_apply(Multi * m, GDEFSTOR_Write * write,
   a.insert_count = ninsert;
   a.blinds = nblind == 0 ? NULL : blinds;
   a.blind_count = nblind;
+  if (head == 0 && m->source != NULL) {
+    a.source_language = m->source->language;
+    a.source_language_len = m->source->language_len;
+  }
   rc = write->store->model.apply(write->store->model.ctx, m->txn, &a);
   gcu_allocator_free(alloc, closes);
   gcu_allocator_free(alloc, inserts);
@@ -2316,11 +2346,57 @@ static GDEFSTOR_Result open_save(GDEFSTOR_Write * write,
   return GDEFSTOR_OK;
 }
 
+/* The marks of a save's trees: on revision 1 exactly one tree is marked, or
+ * there is one tree, and it is the source; afterwards only the stored source
+ * may be marked. */
+static GDEFSTOR_Result multi_source(Multi * m,
+    const GDEFSTOR_LanguageTree * trees, size_t count) {
+  const GDEFSTOR_LanguageTree * marked = NULL;
+  const GDEFSTOR_LanguageTree * only = NULL;
+  size_t ntrees = 0;
+  size_t nmarked = 0;
+  size_t i;
+  for (i = 0; i < count; i++) {
+    const GDEFSTOR_LanguageTree * t = &trees[i];
+    /* A translation cannot be of a revision that does not exist yet. */
+    if (t->source_revision > m->e->revision &&
+        t->source_revision - m->e->revision > 1) {
+      return GDEFSTOR_ERR_INVALID;
+    }
+    if (t->tree != NULL) {
+      only = t;
+      ntrees += 1;
+    }
+    if (!t->is_source) {
+      continue;
+    }
+    marked = t;
+    nmarked += 1;
+    if (m->e->revision != 0 &&
+        !same_span(t->language, t->language_len, m->e->source,
+            m->e->source_len)) {
+      return GDEFSTOR_ERR_INVALID;
+    }
+  }
+  if (m->e->revision != 0) {
+    return GDEFSTOR_OK;
+  }
+  if (nmarked > 1 || (marked != NULL && marked->tree == NULL) ||
+      (nmarked == 0 && ntrees > 1)) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  m->source = marked != NULL ? marked : only;
+  return GDEFSTOR_OK;
+}
+
 /* Plan @p count languages' trees (a NULL tree removes its language). */
 static GDEFSTOR_Result multi_trees(Multi * m, const GDEFSTOR_LanguageTree * trees,
     size_t count) {
   size_t i;
   GDEFSTOR_Result rc = multi_reserve(m, count);
+  if (rc == GDEFSTOR_OK) {
+    rc = multi_source(m, trees, count);
+  }
   for (i = 0; rc == GDEFSTOR_OK && i < count; i++) {
     rc = trees[i].tree == NULL
              ? multi_remove(m, trees[i].language, trees[i].language_len)
@@ -2521,6 +2597,13 @@ static GDEFSTOR_Result build_node(Build * b, size_t oi, size_t node,
     }
     cf = t->col_field[t->col_base[x->group] + c];
     f = &t->f[cf];
+    if (gdefstor_model_marker(f, x->group)) {
+      /* Not a value of the tree. */
+      if (x->vals[c].type != GDEFSTOR_FIELD_BOOLEAN) {
+        return GDEFSTOR_ERR_CORRUPT;
+      }
+      continue;
+    }
     if (x->vals[c].type != f->type) {
       return GDEFSTOR_ERR_CORRUPT;
     }
@@ -2585,6 +2668,7 @@ static GDEFSTOR_Result build_node(Build * b, size_t oi, size_t node,
     rc = gdefstor_model_tree_push(b->tree, node, f->name, f->name_len, y->item,
         y->order, &at);
     if (rc == GDEFSTOR_OK) {
+      b->tree->items[at].source_revision = y->srev;
       rc = build_node(b, kids[k].item, at, kids[k].field, depth + 1);
     }
   }
@@ -2620,6 +2704,7 @@ static GDEFSTOR_Result build_tree(const GDEFSTOR_Allocator * alloc,
   rc = gdefstor_tree_create(alloc, &b.tree);
   if (rc == GDEFSTOR_OK) {
     b.tree->items[0].id = it->v[root].item;
+    b.tree->items[0].source_revision = it->v[root].srev;
     rc = build_node(&b, root, 0, GDEFSTOR_NONE, 0);
   }
   /* Every item must hang from the root: anything else is damage. */
@@ -3094,6 +3179,9 @@ static unsigned item_delta(const Item * a, const Item * b) {
   if (a->order != b->order) {
     what |= GDEFSTOR_DIFF_ORDER;
   }
+  if (a->srev != b->srev) {
+    what |= GDEFSTOR_DIFF_SOURCE_REVISION;
+  }
   for (c = 0; c < n; c++) {
     if (!gdefstor_model_value_equal(base_col(a, (uint32_t)c),
             base_col(b, (uint32_t)c))) {
@@ -3368,6 +3456,7 @@ static GDEFSTOR_Result draft_document(const GDEFSTOR_Allocator * alloc,
   size_t * idx = NULL;
   size_t i;
   GDEFSTOR_Result rc = GDEFSTOR_OK;
+  size_t marked = 0;
   if (trees == NULL && count != 0) {
     return GDEFSTOR_ERR_INVALID;
   }
@@ -3380,7 +3469,11 @@ static GDEFSTOR_Result draft_document(const GDEFSTOR_Allocator * alloc,
       rc = GDEFSTOR_ERR_INVALID;
     } else {
       rc = gdefstor_model_json_ok(alloc, trees[i].json, trees[i].json_len);
+      marked += trees[i].is_source != 0;
     }
+  }
+  if (rc == GDEFSTOR_OK && marked > 1) {
+    rc = GDEFSTOR_ERR_INVALID;
   }
   if (rc == GDEFSTOR_OK) {
     rc = gdefstor_model_sort(alloc, count, by_draft_lang, trees, &idx);
@@ -3442,6 +3535,35 @@ GDEFSTOR_Result gdefstor_draft_put(GDEFSTOR_Write * write, const char * type,
   return rc;
 }
 
+/* A draft follows a save's rule for the source mark (multi_source()), @p e
+ * being NULL for an id the draft reserves. */
+static GDEFSTOR_Result draft_source(const GDEFSTOR_Allocator * alloc,
+    const uint8_t * json, size_t json_len, const Ent * e) {
+  GDEFSTOR_DraftPart * parts = NULL;
+  size_t n = 0;
+  size_t i;
+  size_t nmarked = 0;
+  GDEFSTOR_Result rc =
+      gdefstor_model_draft_unpack(alloc, json, json_len, &parts, &n);
+  for (i = 0; rc == GDEFSTOR_OK && i < n; i++) {
+    if (!parts[i].is_source) {
+      continue;
+    }
+    nmarked += 1;
+    if (e != NULL && e->revision != 0 &&
+        !same_span(parts[i].lang, parts[i].lang_len, e->source,
+            e->source_len)) {
+      rc = GDEFSTOR_ERR_INVALID;
+    }
+  }
+  if (rc == GDEFSTOR_OK && (e == NULL || e->revision == 0) && n > 1 &&
+      nmarked == 0) {
+    rc = GDEFSTOR_ERR_INVALID;
+  }
+  gcu_allocator_free(alloc, parts);
+  return rc;
+}
+
 /* Store a draft document after the entity or the reservation is checked. */
 static GDEFSTOR_Result draft_store(GDEFSTOR_Write * write,
     GDEFSTOR_Store * store, void * txn, const char * type, size_t type_len,
@@ -3477,6 +3599,13 @@ static GDEFSTOR_Result draft_store(GDEFSTOR_Write * write,
       return rc;
     }
     gdefstor_type_free(t);
+  }
+  rc = draft_source(store->alloc, json, json_len, exists ? &e : NULL);
+  if (rc != GDEFSTOR_OK) {
+    if (exists) {
+      ent_release(store->alloc, &e);
+    }
+    return rc;
   }
   d.public_id = public_id;
   d.public_id_len = public_id_len;
@@ -3534,6 +3663,17 @@ GDEFSTOR_Result gdefstor_draft_info(const GDEFSTOR_Draft * draft,
   out->language_count = draft->c.nparts;
   out->schema = draft->c.schema;
   out->schema_len = draft->c.schema_len;
+  out->source_language = "";
+  out->source_language_len = 0;
+  {
+    size_t i;
+    for (i = 0; i < draft->c.nparts; i++) {
+      if (draft->c.parts[i].is_source) {
+        out->source_language = draft->c.parts[i].lang;
+        out->source_language_len = draft->c.parts[i].lang_len;
+      }
+    }
+  }
   return GDEFSTOR_OK;
 }
 
@@ -3549,6 +3689,7 @@ GDEFSTOR_Result gdefstor_draft_tree(const GDEFSTOR_Draft * draft,
   out->language_len = p->lang_len;
   out->json = draft->c.json + p->off;
   out->json_len = p->len;
+  out->is_source = p->is_source;
   return GDEFSTOR_OK;
 }
 
@@ -3841,6 +3982,7 @@ GDEFSTOR_Result gdefstor_draft_apply(GDEFSTOR_Write * write,
     lt[i].language = p->lang;
     lt[i].language_len = p->lang_len;
     lt[i].tree = trees[i];
+    lt[i].is_source = p->is_source;
   }
   /* Every language is checked first, then (a reserved id) the entity is
    * created and the revision written, so a draft that does not validate
@@ -4146,6 +4288,7 @@ static GDEFSTOR_Result dump_entity(void * ctx, const GDEFSTOR_ModelEntity * e) {
   l_u64(l, e->last_item);
   l_u64(l, (uint64_t)(e->published != 0));
   l_u64(l, (uint64_t)(e->deleted != 0));
+  l_hex(l, e->source_language, e->source_language_len);
   l_end(l);
   return l->rc;
 }
@@ -4205,7 +4348,8 @@ static GDEFSTOR_Result dump_item(void * ctx, uint64_t row,
       l_value(l, &i->values[j]);
     }
   }
-  /* Last, so that the words before it keep their places. */
+  l_u64(l, i->source_revision);
+  /* Last, so that it is found without counting the values. */
   l_hex(l, i->language, i->language_len);
   l_end(l);
   return l->rc;

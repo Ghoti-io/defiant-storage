@@ -60,6 +60,7 @@ typedef struct SVer {
   double order;
   uint64_t from;
   uint64_t to;
+  uint64_t srev;         /* the source revision, 0 but for a translation */
   GDEFSTOR_Value * vals; /* by column; type 0 is no value */
   size_t nvals;
 } SVer;
@@ -98,6 +99,8 @@ typedef struct SEnt {
   size_t pid_len;
   char * creator;
   size_t creator_len;
+  char source[GDEFSTOR_MODEL_MAX_LANGUAGE_BYTES]; /* the source language */
+  size_t source_len;                              /* 0 for no revision */
   int64_t created;
   uint64_t revision;
   uint64_t last_item;
@@ -508,6 +511,18 @@ static GDEFSTOR_Result take_entity(void * ctx, const GDEFSTOR_ModelEntity * e) {
   n->created = e->created_ms;
   n->revision = e->revision;
   n->last_item = e->last_item;
+  n->source_len = 0;
+  if (e->source_language_len != 0) {
+    if (!gdefstor_model_lang_ok(e->source_language, e->source_language_len)) {
+      gcu_allocator_free(m->alloc, n->type);
+      gcu_allocator_free(m->alloc, n->pid);
+      gcu_allocator_free(m->alloc, n->creator);
+      memset(n, 0, sizeof *n);
+      return GDEFSTOR_ERR_CORRUPT;
+    }
+    memcpy(n->source, e->source_language, e->source_language_len);
+    n->source_len = e->source_language_len;
+  }
   m->nents += 1;
   return GDEFSTOR_OK;
 }
@@ -618,6 +633,7 @@ static GDEFSTOR_Result take_item(void * ctx, uint64_t row,
   n->order = i->order;
   n->from = i->valid_from;
   n->to = i->valid_to;
+  n->srev = i->source_revision;
   n->nvals = count;
   m->nvers += 1;
   return GDEFSTOR_OK;
@@ -937,12 +953,15 @@ static void spell_item(J * j, const GDEFSTOR_Type * t, const SVer * v) {
   j_u64(j, v->from);
   j_lit(j, ",\"to\":");
   j_u64(j, v->to);
+  j_lit(j, ",\"srev\":");
+  j_u64(j, v->srev);
   j_lit(j, ",\"values\":{");
   if (j->rc == GDEFSTOR_OK && v->group >= t->next_group) {
     j->rc = GDEFSTOR_ERR_CORRUPT;
   }
   for (c = 0; j->rc == GDEFSTOR_OK && c < v->nvals; c++) {
     const GDEFSTOR_MField * f;
+    GDEFSTOR_MField marker;
     if (v->vals[c].type == 0) {
       continue;
     }
@@ -950,7 +969,8 @@ static void spell_item(J * j, const GDEFSTOR_Type * t, const SVer * v) {
       j->rc = GDEFSTOR_ERR_CORRUPT;
       break;
     }
-    f = &t->f[t->col_field[t->col_base[v->group] + c]];
+    f = gdefstor_model_column(
+        &t->f[t->col_field[t->col_base[v->group] + c]], v->group, &marker);
     if (v->vals[c].type != f->type) {
       j->rc = GDEFSTOR_ERR_CORRUPT;
       break;
@@ -1057,6 +1077,8 @@ static GDEFSTOR_Result spell_type(Out * o, const GDEFSTOR_SnapModel * m,
     j_u64(&j, e->revision);
     j_lit(&j, ",\"last_item\":");
     j_u64(&j, e->last_item);
+    j_lit(&j, ",\"source\":");
+    j_str(&j, e->source, e->source_len);
     j_lit(&j, ",\"states\":[");
     for (s = 0; s < e->nstate; s++) {
       const SState * st = &m->states[e->state0 + s];
@@ -1623,16 +1645,20 @@ static GDEFSTOR_Result read_entities(GDEFSTOR_SnapModel * m,
     size_t pid_len;
     const char * cr;
     size_t cr_len;
+    const char * src;
+    size_t src_len;
     SEnt * x;
     size_t s;
     /* In byte order of public id, as an export lists them. */
-    if (!is_obj(e, 7) || states == NULL || !get_str(e, "id", &pid, &pid_len) ||
+    if (!is_obj(e, 8) || states == NULL || !get_str(e, "id", &pid, &pid_len) ||
         !gdefstor_model_id_ok(pid, pid_len, cap->max_public_id_bytes, 0) ||
         (m->nents > ty->ent0 &&
             bytes_cmp(m->ents[m->nents - 1].pid, m->ents[m->nents - 1].pid_len,
                 pid, pid_len) >= 0) ||
         !get_str(e, "creator", &cr, &cr_len) ||
-        !gdefstor_model_id_ok(cr, cr_len, cap->max_public_id_bytes, 1)) {
+        !gdefstor_model_id_ok(cr, cr_len, cap->max_public_id_bytes, 1) ||
+        !get_str(e, "source", &src, &src_len) ||
+        (src_len != 0 && !gdefstor_model_lang_ok(src, src_len))) {
       return GDEFSTOR_ERR_CORRUPT;
     }
     rc = GROW(m, ents);
@@ -1660,6 +1686,10 @@ static GDEFSTOR_Result read_entities(GDEFSTOR_SnapModel * m,
     x->type_len = type_len;
     x->pid_len = pid_len;
     x->creator_len = cr_len;
+    if (src_len != 0) {
+      memcpy(x->source, src, src_len);
+    }
+    x->source_len = src_len;
     /* Rows are given out on import; until then an entity's row is its
      * place, which keys its states, revisions and versions here. */
     x->row = x->order;
@@ -1742,6 +1772,7 @@ static GDEFSTOR_Result read_values(GDEFSTOR_SnapModel * m,
     const GTEXT_JSON_Value * x = NULL;
     size_t c;
     const GDEFSTOR_MField * f = NULL;
+    GDEFSTOR_MField marker;
     GDEFSTOR_Result rc;
     key = gtext_json_object_key(vals, k, &key_len);
     if (key == NULL) {
@@ -1751,7 +1782,7 @@ static GDEFSTOR_Result read_values(GDEFSTOR_SnapModel * m,
     for (c = 0; c < ncols; c++) {
       const GDEFSTOR_MField * g = &t->f[t->col_field[t->col_base[v->group] + c]];
       if (same(g->name, g->name_len, key, key_len)) {
-        f = g;
+        f = gdefstor_model_column(g, v->group, &marker);
         break;
       }
     }
@@ -1894,7 +1925,7 @@ static GDEFSTOR_Result read_entity(GDEFSTOR_SnapModel * m,
     size_t lang_len;
     uint64_t group = 0;
     SVer * x;
-    if (!is_obj(it, 8) || !get_str(it, "lang", &lang, &lang_len) ||
+    if (!is_obj(it, 9) || !get_str(it, "lang", &lang, &lang_len) ||
         !gdefstor_model_lang_ok(lang, lang_len) ||
         !get_u64(it, "group", &group) || group > UINT32_MAX) {
       return GDEFSTOR_ERR_CORRUPT;
@@ -1914,7 +1945,8 @@ static GDEFSTOR_Result read_entity(GDEFSTOR_SnapModel * m,
     /* Counted now, so that a failure below frees what was read. */
     m->nvers += 1;
     if (!get_u64(it, "item", &x->item) || !get_u64(it, "parent", &x->parent) ||
-        !get_u64(it, "from", &x->from) || !get_u64(it, "to", &x->to)) {
+        !get_u64(it, "from", &x->from) || !get_u64(it, "to", &x->to) ||
+        !get_u64(it, "srev", &x->srev)) {
       return GDEFSTOR_ERR_CORRUPT;
     }
     rc = read_order(it, &x->order);
@@ -2279,7 +2311,8 @@ static GDEFSTOR_Result check_entity(const GDEFSTOR_SnapModel * m,
   size_t k;
   uint64_t top = 0;
   if (!e->seen_member || e->nrev != e->revision ||
-      (e->revision == 0 && e->last_item != 0)) {
+      (e->revision == 0 && e->last_item != 0) ||
+      (e->revision == 0) != (e->source_len == 0)) {
     return GDEFSTOR_ERR_CORRUPT;
   }
   for (k = 0; k < e->nrev; k++) {
@@ -2290,6 +2323,7 @@ static GDEFSTOR_Result check_entity(const GDEFSTOR_SnapModel * m,
   for (k = 0; k < e->nver; k++) {
     const SVer * v = &m->vers[e->ver0 + k];
     if (v->item == 0 || v->from == 0 || v->from > e->revision ||
+        v->srev > v->from ||
         (v->to != 0 && (v->to <= v->from || v->to > e->revision)) ||
         (v->group == 0) != (v->parent == 0)) {
       return GDEFSTOR_ERR_CORRUPT;
@@ -2599,6 +2633,7 @@ static GDEFSTOR_Result restore_revisions(GDEFSTOR_Write * write, void * txn,
       ins[ni].value_count = v->nvals;
       ins[ni].language = v->lang;
       ins[ni].language_len = v->lang_len;
+      ins[ni].source_revision = v->srev;
       ni += 1;
       fi += 1;
     }
@@ -2622,6 +2657,10 @@ static GDEFSTOR_Result restore_revisions(GDEFSTOR_Write * write, void * txn,
     a.close_count = nc;
     a.inserts = ins;
     a.insert_count = ni;
+    if (r == 1) {
+      a.source_language = e->source;
+      a.source_language_len = e->source_len;
+    }
     rc = store->model.restore_revision(store->model.restore_ctx, txn, &a);
   }
   gcu_allocator_free(m->alloc, by_from);

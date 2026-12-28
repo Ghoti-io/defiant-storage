@@ -60,7 +60,8 @@
  * - **Languages are a column, never a table.** Every item version, close and
  *   blind row carries the language of the tree it is in (model.h), and the
  *   backend keeps it beside the row. Item ids are unique within an entity
- *   across languages, so (group, item, valid_from) still names one version.
+ *   across languages, so (group, item, language, valid_from) names one
+ *   version.
  *   A backend reads one language's items without reading the others' where
  *   it is asked for one (`items`), and has no table, column or index per
  *   language.
@@ -97,6 +98,10 @@ typedef struct GDEFSTOR_ModelEntity {
   uint64_t last_item;       ///< The highest item id ever given out.
   int published;            ///< Derived: the newest state row's, else 0.
   int deleted;              ///< Derived: the newest state row's, else 0.
+  /** The source language: empty until revision 1, which sets it
+   * (GDEFSTOR_ModelApply::source_language); immutable afterwards. */
+  const char * source_language;
+  size_t source_language_len; ///< Its length.
 } GDEFSTOR_ModelEntity;
 
 /** A state row (`T_state`). */
@@ -148,6 +153,8 @@ typedef struct GDEFSTOR_ModelItem {
   size_t value_count;     ///< How many.
   const char * language;  ///< The language of the tree it is in (model.h).
   size_t language_len;    ///< Its length.
+  /** The source revision a translation row was made from; 0 for any other. */
+  uint64_t source_revision;
 } GDEFSTOR_ModelItem;
 
 /** Close one open item version. */
@@ -193,6 +200,10 @@ typedef struct GDEFSTOR_ModelApply {
    * backend that serves the blind index is handed any. */
   const GDEFSTOR_ModelBlind * blinds;
   size_t blind_count;                 ///< How many.
+  /** Set only for revision 1: the entity's source language, which the backend
+   * records on the entity row. Otherwise NULL with length 0. */
+  const char * source_language;
+  size_t source_language_len;         ///< Its length.
 } GDEFSTOR_ModelApply;
 
 /** A record row: non-revisioned bytes under a namespace and a key (model.h). */
@@ -327,6 +338,8 @@ typedef struct GDEFSTOR_ModelBlindHit {
   uint32_t version;         ///< As stored.
   const char * language;    ///< The version's language.
   size_t language_len;      ///< Its length.
+  const char * source_language; ///< The entity's source language.
+  size_t source_language_len;   ///< Its length.
 } GDEFSTOR_ModelBlindHit;
 
 /** Where `blind_history` hands its rows, in no particular order. */
@@ -348,6 +361,8 @@ typedef struct GDEFSTOR_ModelSubjectHit {
   uint64_t valid_to;        ///< Its valid_to, or 0 while it is open.
   const char * language;    ///< The version's language.
   size_t language_len;      ///< Its length.
+  const char * source_language; ///< The entity's source language.
+  size_t source_language_len;   ///< Its length.
 } GDEFSTOR_ModelSubjectHit;
 
 /** Where `subject_lookup` hands its rows, in no particular order. */
