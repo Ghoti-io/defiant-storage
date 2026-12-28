@@ -290,6 +290,18 @@ values or state that leaves it published, until the change gives the value.
 Unpublishing or deleting it is not refused. A snapshot import does not apply
 the rule, since a store may validly hold such records.
 
+## Drafts and published content
+
+**The rule.** A draft that holds any tree is of a record that exists, is
+published and is not deleted: it is unfinished edits to published content.
+Saving an unpublished record writes a revision instead. A draft with no tree,
+which is how an id is reserved, may be of any record or of none.
+
+**When.** As the target rule (below), for every record the write touched: a
+draft put, a state set. So a record with a pending draft is not unpublished or
+deleted unless the same write applies or deletes the draft. A snapshot import
+holds the snapshot to the rule and refuses it as `GDEFSTOR_ERR_CORRUPT`.
+
 ## Entities and states
 
 `gdefstor_entity_create()` makes the entity row: the public id (unused by any
@@ -370,11 +382,11 @@ well formed, and stores them as one `defiant-draft/1` document (Formats);
 writes them as one save of those languages on its base revision (a language
 the draft leaves out keeps its tree; a draft cannot remove a language) (`GDEFSTOR_ERR_CONFLICT` when
 the head has moved: nothing is written and the draft stays) and deletes it,
-including when the tree equals the current one. A draft for a public id with
-no entity reserves the id; applying it creates the entity, with the
-revision's who and when as creator and creation time, and writes revision 1,
-after checking everything, so a draft that does not validate creates nothing.
-Deleting a draft touches nothing else. Scheduled publish is a caller applying
+including when the tree equals the current one. A draft with no tree for a
+public id with no entity reserves the id, and cannot be applied: the entity is
+made by deleting the draft and creating it in the same write. A draft that
+holds trees is of a published record (Drafts and published content). Deleting
+a draft touches nothing else. Scheduled publish is a caller applying
 a draft at a time. `gdefstor_draft_list()` names every draft of a tenant, by
 public id, reserving or not; it reads the backend's dump of the truth, so it
 costs what the tenant holds and is for exports ("everything about this

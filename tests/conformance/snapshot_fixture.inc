@@ -26,8 +26,8 @@
  * test builds the same one: two types (typed scalars, a personal field, a
  * multiple scalar, a multiple group; a field retired after data was saved
  * in it), entities with several revisions in two languages (a reorder, a
- * language added and removed, a revert), states, a draft of an entity and a
- * draft that reserves an id, records (text, binary, empty), counters (one
+ * language added and removed, a revert), states, a draft of a published entity
+ * and a draft that reserves an id, records (text, binary, empty), counters (one
  * with an aborted value above it) and outbox rows (claimed, failed, parked,
  * in two streams).
  *
@@ -453,7 +453,8 @@ inline GDEFSTOR_Result Populate(GDEFSTOR_Store * s, const char * tenant,
     gdefstor_tree_free(b);
     return rc;
   }));
-  /* States: o1 published then unpublished, o2 deleted, c2 published. */
+  /* States: o1 published, unpublished and published again, o2 deleted, c2
+   * published. */
   SNAPFIX_TRY(InWrite(s, tenant, [&](GDEFSTOR_Write * w) {
     int changed = 0;
     GDEFSTOR_Result rc = gdefstor_entity_set_state(w, "o1", 2, 1, 0, "u1", 2,
@@ -466,12 +467,16 @@ inline GDEFSTOR_Result Populate(GDEFSTOR_Store * s, const char * tenant,
           &changed);
     }
     if (rc == GDEFSTOR_OK) {
+      rc = gdefstor_entity_set_state(w, "o1", 2, 1, 0, "u1", 2, 5250,
+          &changed);
+    }
+    if (rc == GDEFSTOR_OK) {
       rc = gdefstor_entity_set_state(w, "c2", 2, 1, 0, "u1", 2, 5300,
           &changed);
     }
     return rc;
   }));
-  /* Drafts: one of o1 on its head, one that reserves o9. */
+  /* Drafts: one of o1 on its head, one with no tree that reserves o9. */
   SNAPFIX_TRY(InWrite(s, tenant, [&](GDEFSTOR_Write * w) {
     static const char en[] =
         "{\"format\":\"defiant-tree/1\",\"root\":{\"number\":\"A-1-draft\"}}";
@@ -490,7 +495,8 @@ inline GDEFSTOR_Result Populate(GDEFSTOR_Store * s, const char * tenant,
     t[1].json_len = std::strlen(fr);
     GDEFSTOR_Result rc = gdefstor_draft_put(w, nullptr, 0, "o1", 2, 4, kStamp, kStampLen, t, 2);
     if (rc == GDEFSTOR_OK) {
-      rc = gdefstor_draft_put(w, "shop.order", 10, "o9", 2, 0, kStamp, kStampLen, t, 1);
+      rc = gdefstor_draft_put(w, "shop.order", 10, "o9", 2, 0, kStamp,
+          kStampLen, nullptr, 0);
     }
     return rc;
   }));

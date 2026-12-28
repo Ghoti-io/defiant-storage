@@ -133,6 +133,19 @@ class ModelTargets : public ModelLanguage {
     });
   }
 
+  /* A draft with no tree: all there is of an id that is reserved. */
+  static GDEFSTOR_Result ReserveIn(GDEFSTOR_Write * w, const char * type,
+      const char * pid) {
+    return gdefstor_draft_put(w, type, std::strlen(type), pid,
+        std::strlen(pid), 0, kStamp, kStampLen, nullptr, 0);
+  }
+
+  GDEFSTOR_Result Reserve(const char * type, const char * pid) {
+    return InWrite([&](GDEFSTOR_Write * w) {
+      return ReserveIn(w, type, pid);
+    });
+  }
+
   GDEFSTOR_Result DropDraft(const char * pid) {
     return InWrite([&](GDEFSTOR_Write * w) {
       return gdefstor_draft_delete(w, pid, std::strlen(pid));
@@ -271,7 +284,7 @@ TEST_F(ModelTargets, TheOrderInsideAWriteDoesNotMatter) {
 }
 
 TEST_F(ModelTargets, AReservedUnpublishedOrDeletedTargetIsAccepted) {
-  ASSERT_EQ(GDEFSTOR_OK, Draft(kPageType, "reserved", 0, "\"title\":\"x\""));
+  ASSERT_EQ(GDEFSTOR_OK, Reserve(kPageType, "reserved"));
   ASSERT_EQ(GDEFSTOR_OK, Create(kPageType, "gone"));
   ASSERT_EQ(GDEFSTOR_OK, State("gone", 0, 1));
   Post("p1", Related("reserved"));
@@ -304,6 +317,7 @@ TEST_F(ModelTargets, EveryLanguageAndItemIsHeld) {
 
 TEST_F(ModelTargets, ADraftIsHeldWhenItIsPut) {
   Post("p1", Related("g1"));
+  ASSERT_EQ(GDEFSTOR_OK, State("p1", 1, 0));
   EXPECT_EQ(GDEFSTOR_ERR_INVALID,
       Draft(nullptr, "p1", 1, "\"tags\":[\"g1\"]"));
   EXPECT_EQ(GDEFSTOR_ERR_INVALID,
@@ -312,8 +326,6 @@ TEST_F(ModelTargets, ADraftIsHeldWhenItIsPut) {
       Draft(nullptr, "p1", 1, "\"parts\":[{\"of\":\"g1\"}]"));
   EXPECT_EQ(GDEFSTOR_ERR_INVALID,
       Draft(nullptr, "p1", 1, "\"local\":\"nothing\"", "fr"));
-  EXPECT_EQ(GDEFSTOR_ERR_INVALID,
-      Draft(kPost, "never", 0, "\"related\":\"t1a\""));
   /* A field that is not a reference holds what it likes. */
   EXPECT_EQ(GDEFSTOR_OK, Draft(nullptr, "p1", 1, "\"title\":\"nothing\""));
   EXPECT_EQ(GDEFSTOR_OK,
@@ -374,9 +386,6 @@ TEST_F(ModelTargets, ANarrowingIsRefusedWhileAValueStillPointsOutside) {
   ASSERT_EQ(GDEFSTOR_OK, Draft(nullptr, "p1", 2, "\"related\":\"g1\""));
   refused("only a draft");
   ASSERT_EQ(GDEFSTOR_OK, DropDraft("p1"));
-  ASSERT_EQ(GDEFSTOR_OK, Draft(kPost, "fresh", 0, "\"related\":\"g1\""));
-  refused("a draft of a reservation");
-  ASSERT_EQ(GDEFSTOR_OK, DropDraft("fresh"));
 
   /* The same write repoints the holder, the call after the declaration. */
   ASSERT_EQ(GDEFSTOR_OK, Put("p1", Related("g1")));
@@ -414,7 +423,7 @@ TEST_F(ModelTargets, AnOpaqueOrRetiredFieldIsCheckedWhenItGetsTargets) {
   ASSERT_EQ(GDEFSTOR_OK, Redeclare(PostType()));
 
   /* Retired, the field is not checked: the reservation it holds may go. */
-  ASSERT_EQ(GDEFSTOR_OK, Draft(kPageType, "res", 0, "\"title\":\"x\""));
+  ASSERT_EQ(GDEFSTOR_OK, Reserve(kPageType, "res"));
   ASSERT_EQ(GDEFSTOR_OK, Put("p1", Related("res")));
   std::vector<Field> without = PostType();
   without.erase(without.begin() + 1);
@@ -424,20 +433,21 @@ TEST_F(ModelTargets, AnOpaqueOrRetiredFieldIsCheckedWhenItGetsTargets) {
 }
 
 TEST_F(ModelTargets, AReservationHeldElsewhereStaysWhileItFits) {
-  ASSERT_EQ(GDEFSTOR_OK, Draft(kPageType, "res", 0, "\"title\":\"x\""));
+  ASSERT_EQ(GDEFSTOR_OK, Reserve(kPageType, "res"));
   Post("p1", Related("res"));
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, DropDraft("res"));
-  EXPECT_EQ(GDEFSTOR_ERR_INVALID,
-      Draft(kTagType, "res", 0, "\"title\":\"x\""));
-  EXPECT_EQ(GDEFSTOR_OK, Draft(kPost, "res", 0, "\"title\":\"x\""));
-  /* Held by the draft of a reservation alone, too. */
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, Reserve(kTagType, "res"));
+  EXPECT_EQ(GDEFSTOR_OK, Reserve(kPost, "res"));
+  /* Held by a draft alone, too. */
   ASSERT_EQ(GDEFSTOR_OK, Put("p1", Related("g1")));
-  ASSERT_EQ(GDEFSTOR_OK, Draft(kPost, "other", 0, "\"related\":\"res\""));
+  Post("p3", Related("g1"));
+  ASSERT_EQ(GDEFSTOR_OK, State("p3", 1, 0));
+  ASSERT_EQ(GDEFSTOR_OK, Draft(nullptr, "p3", 1, "\"related\":\"res\""));
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, DropDraft("res"));
   /* Gone together with what held it. */
   EXPECT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
     GDEFSTOR_Result rc = gdefstor_draft_delete(w, "res", 3);
-    return rc != GDEFSTOR_OK ? rc : gdefstor_draft_delete(w, "other", 5);
+    return rc != GDEFSTOR_OK ? rc : gdefstor_draft_delete(w, "p3", 2);
   }));
 }
 
@@ -461,6 +471,7 @@ TEST_F(ModelTargets, ASnapshotWithAValueOutsideItsListIsNotImported) {
   GDEFSTOR_Store * copy = nullptr;
   ASSERT_EQ(GDEFSTOR_OK, ModelOpen(&copy, nullptr));
   Post("p1", Related("g1"));
+  ASSERT_EQ(GDEFSTOR_OK, State("p1", 1, 0));
   ASSERT_EQ(GDEFSTOR_OK, Draft(nullptr, "p1", 1, "\"related\":\"g1\""));
   auto members = ZipMembers(snapshot_fixture::Export(store, kTenant));
   const std::string from = "\"targets\":[\"site.page\",\"site.post\"]";
@@ -485,22 +496,19 @@ TEST_F(ModelTargets, ASnapshotWithAValueOutsideItsListIsNotImported) {
   ModelClose(copy);
 }
 
-TEST_F(ModelTargets, ADeletedRecordsDraftDoesNotHoldANarrowing) {
-  Post("p1", Related("p1"));
-  ASSERT_EQ(GDEFSTOR_OK, Draft(nullptr, "p1", 1, "\"related\":\"g1\""));
+TEST_F(ModelTargets, ADeletedRecordsValuesDoNotHoldANarrowing) {
+  Post("p1", Related("g1"));
   ASSERT_EQ(GDEFSTOR_OK, State("p1", 0, 1));
   EXPECT_EQ(GDEFSTOR_OK, Redeclare(PostType({kPost})));
   EXPECT_EQ(TargetList{kPost}, TargetsOf("related"));
 }
 
-/* A snapshot import exempts what a commit does: a deleted record and its
- * draft, holding a type since dropped; and it takes a reservation's id. */
+/* A snapshot import exempts what a commit does: a deleted record holding a
+ * type since dropped; and it takes a reservation's id. */
 TEST_F(ModelTargets, ASnapshotKeepsWhatACommitAllows) {
   Post("p1", Related("g1"));
-  ASSERT_EQ(GDEFSTOR_OK, Draft(nullptr, "p1", 1, "\"related\":\"g1\""));
   ASSERT_EQ(GDEFSTOR_OK, State("p1", 0, 1));
-  ASSERT_EQ(GDEFSTOR_OK,
-      Draft(kPost, "res", 0, "\"title\":\"x\""));
+  ASSERT_EQ(GDEFSTOR_OK, Reserve(kPost, "res"));
   Post("p2", Related("res"));
   ASSERT_EQ(GDEFSTOR_OK, Redeclare(PostType({kPost})));
   GDEFSTOR_Store * copy = nullptr;
@@ -540,6 +548,7 @@ inline GDEFSTOR_Result ImportTampered(const std::string & zip,
 
 TEST_F(ModelTargets, ASnapshotWithOnlyADraftValueOutsideItsListIsNotImported) {
   Post("p1", Related("p1"));
+  ASSERT_EQ(GDEFSTOR_OK, State("p1", 1, 0));
   ASSERT_EQ(GDEFSTOR_OK, Draft(nullptr, "p1", 1, "\"related\":\"g1\""));
   std::string why;
   EXPECT_EQ(GDEFSTOR_ERR_CORRUPT, ImportTampered(
@@ -547,6 +556,50 @@ TEST_F(ModelTargets, ASnapshotWithOnlyADraftValueOutsideItsListIsNotImported) {
       "\"targets\":[\"site.page\",\"site.post\"]",
       "\"targets\":[\"site.post\"]", &why));
   EXPECT_NE(std::string::npos, why.find("related")) << why;
+}
+
+/* A snapshot holds a draft of values only where a commit would: for a
+ * published record that is not deleted. */
+TEST_F(ModelTargets, ASnapshotWithADraftOfAnUnpublishedRecordIsNotImported) {
+  ASSERT_EQ(GDEFSTOR_OK, PopulateStamped(store));
+  const std::string zip = snapshot_fixture::Export(store, kTenant);
+  /* p9's record in the members, and its draft. */
+  const std::string bad[][4] = {
+      {"/entities.json", "\"id\":\"p9\"", "\"published\":true",
+          "\"published\":false"},
+      {"/entities.json", "\"id\":\"p9\"", "\"deleted\":false",
+          "\"deleted\":true"},
+      {"model/drafts.json", "",
+          "\"id\":\"p9\",\"type\":\"blog.post\",\"base\":1",
+          "\"id\":\"zz\",\"type\":\"blog.post\",\"base\":0"},
+  };
+  for (const auto & c : bad) {
+    auto members = ZipMembers(zip);
+    bool changed = false;
+    for (auto & m : members) {
+      /* The first occurrence after the anchor: p9's own. */
+      size_t from = m.second.find(c[1]);
+      if (m.first.find(c[0]) == std::string::npos || from == std::string::npos) {
+        continue;
+      }
+      size_t at = m.second.find(c[2], from);
+      if (at != std::string::npos) {
+        m.second.replace(at, c[2].size(), c[3]);
+        changed = true;
+      }
+    }
+    ASSERT_TRUE(changed) << c[2];
+    GDEFSTOR_Store * copy = nullptr;
+    ASSERT_EQ(GDEFSTOR_OK, ModelOpen(&copy, nullptr));
+    std::string why;
+    EXPECT_EQ(GDEFSTOR_ERR_CORRUPT,
+        snapshot_fixture::Import(copy, kTenant, ZipOf(members), &why))
+        << c[3];
+    EXPECT_NE(std::string::npos, why.find("published content")) << why;
+    EXPECT_EQ("",
+        snapshot_fixture::Dump(copy, kTenant, GDEFSTOR_MODEL_TRUTH));
+    ModelClose(copy);
+  }
 }
 
 /* A stored list is held to the shape the declaration wrote it in. Every value
@@ -599,8 +652,9 @@ TEST_F(ModelTargets, AnAllocationFailureInTheCheckCommitsNothing) {
   ASSERT_EQ(GDEFSTOR_OK, Declare(kPost, PostType()));
   ASSERT_EQ(GDEFSTOR_OK, Create(kPageType, "g1"));
   Post("p1", Related("g1"));
+  ASSERT_EQ(GDEFSTOR_OK, State("p1", 1, 0));
   ASSERT_EQ(GDEFSTOR_OK, Draft(nullptr, "p1", 1, "\"related\":\"g1\""));
-  ASSERT_EQ(GDEFSTOR_OK, Draft(kPageType, "res", 0, "\"title\":\"x\""));
+  ASSERT_EQ(GDEFSTOR_OK, Reserve(kPageType, "res"));
   Post("p2", Related("res"));
   const std::string before =
       snapshot_fixture::Dump(s, kTenant, GDEFSTOR_MODEL_TRUTH);
@@ -686,8 +740,9 @@ TEST_F(ModelTargetsFailing, AReadThatFailsInTheCheckCommitsNothing) {
   /* The narrowing is broken by a draft alone, so that both of its reads are
    * made: the current values fit. */
   Post("p1", Related("p1"));
+  ASSERT_EQ(GDEFSTOR_OK, State("p1", 1, 0));
   ASSERT_EQ(GDEFSTOR_OK, Draft(nullptr, "p1", 1, "\"related\":\"g1\""));
-  ASSERT_EQ(GDEFSTOR_OK, Draft(kPost, "res", 0, "\"title\":\"x\""));
+  ASSERT_EQ(GDEFSTOR_OK, Reserve(kPost, "res"));
   Post("p2", Related("res"));
   const std::string before = Dump(GDEFSTOR_MODEL_TRUTH);
   SpecHolder narrow(kPost, PostType({kPost}));

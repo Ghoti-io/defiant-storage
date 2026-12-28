@@ -4641,8 +4641,8 @@ GDEFSTOR_Result gdefstor_draft_put(GDEFSTOR_Write * write, const char * type,
   return rc;
 }
 
-/* A draft follows a save's rule for the source mark (trees_source()), @p e
- * being NULL for an id the draft reserves. */
+/* A draft of the entity @p e follows a save's rule for the source mark
+ * (trees_source()). */
 static GDEFSTOR_Result draft_source(const GDEFSTOR_Allocator * alloc,
     const uint8_t * json, size_t json_len, const Ent * e) {
   GDEFSTOR_DraftPart * parts = NULL;
@@ -4656,14 +4656,13 @@ static GDEFSTOR_Result draft_source(const GDEFSTOR_Allocator * alloc,
       continue;
     }
     nmarked += 1;
-    if (e != NULL && e->revision != 0 &&
+    if (e->revision != 0 &&
         !same_span(parts[i].lang, parts[i].lang_len, e->source,
             e->source_len)) {
       rc = GDEFSTOR_ERR_INVALID;
     }
   }
-  if (rc == GDEFSTOR_OK && (e == NULL || e->revision == 0) && n > 1 &&
-      nmarked == 0) {
+  if (rc == GDEFSTOR_OK && e->revision == 0 && n > 1 && nmarked == 0) {
     rc = GDEFSTOR_ERR_INVALID;
   }
   gcu_allocator_free(alloc, parts);
@@ -4706,11 +4705,11 @@ static GDEFSTOR_Result draft_store(GDEFSTOR_Write * write,
     }
     gdefstor_type_free(t);
   }
-  rc = draft_source(store->alloc, json, json_len, exists ? &e : NULL);
+  /* A reservation holds no tree when the write commits, so there is nothing
+   * of one to hold to a source language. */
+  rc = exists ? draft_source(store->alloc, json, json_len, &e) : GDEFSTOR_OK;
   if (rc != GDEFSTOR_OK) {
-    if (exists) {
-      ent_release(store->alloc, &e);
-    }
+    ent_release(store->alloc, &e);
     return rc;
   }
   d.public_id = public_id;
@@ -5060,7 +5059,6 @@ GDEFSTOR_Result gdefstor_draft_apply(GDEFSTOR_Write * write,
   GDEFSTOR_LanguageTree * lt = NULL;
   const GDEFSTOR_LanguageTree * source = NULL;
   Save s;
-  uint64_t row = 0;
   size_t i;
   Ent e;
   void * txn = NULL;
@@ -5092,15 +5090,14 @@ GDEFSTOR_Result gdefstor_draft_apply(GDEFSTOR_Write * write,
       public_id_len, &e);
   exists = rc == GDEFSTOR_OK;
   if (rc == GDEFSTOR_ERR_INVALID) {
+    /* A reservation: there is no published content for it to be an edit of,
+     * and one made from a revision says there was an entity. */
     memset(&e, 0, sizeof e);
-    rc = GDEFSTOR_OK;
+    rc = c.base != 0 ? GDEFSTOR_ERR_CORRUPT : GDEFSTOR_ERR_INVALID;
   }
   /* The draft was made from its base; the head may not have moved since. */
-  if (rc == GDEFSTOR_OK && exists && e.revision != c.base) {
+  if (rc == GDEFSTOR_OK && e.revision != c.base) {
     rc = GDEFSTOR_ERR_CONFLICT;
-  }
-  if (rc == GDEFSTOR_OK && !exists && c.base != 0) {
-    rc = GDEFSTOR_ERR_CORRUPT;
   }
   if (rc == GDEFSTOR_OK) {
     rc = gdefstor_model_type_load(store, txn, write->tenant,
@@ -5128,9 +5125,6 @@ GDEFSTOR_Result gdefstor_draft_apply(GDEFSTOR_Write * write,
     lt[i].tree = trees[i];
     lt[i].is_source = p->is_source;
   }
-  /* Every language is checked first, then (a reserved id) the entity is
-   * created and the revision written, so a draft that does not validate
-   * creates nothing. */
   memset(&s, 0, sizeof s);
   if (rc == GDEFSTOR_OK) {
     rc = check_trees(lt, c.nparts);
@@ -5148,25 +5142,7 @@ GDEFSTOR_Result gdefstor_draft_apply(GDEFSTOR_Write * write,
   if (rc == GDEFSTOR_OK) {
     rc = touch(write, public_id, public_id_len);
   }
-  if (rc == GDEFSTOR_OK && !exists) {
-    GDEFSTOR_ModelEntity me;
-    memset(&me, 0, sizeof me);
-    me.type = c.type;
-    me.type_len = c.type_len;
-    me.public_id = public_id;
-    me.public_id_len = public_id_len;
-    me.creator = meta->who_len == 0 ? "" : meta->who;
-    me.creator_len = meta->who_len;
-    me.created_ms = meta->when_ms;
-    rc = store->model.entity_insert(store->model.ctx, txn, &me, &row);
-    if (rc != GDEFSTOR_OK) {
-      rc = gdefstor_model_break(write, rc);
-    }
-  }
   if (rc == GDEFSTOR_OK) {
-    if (!exists) {
-      e.row = row;
-    }
     rc = save_apply(&s, write, txn, &stamped, out_revision);
   }
   if (rc == GDEFSTOR_OK) {
@@ -5429,6 +5405,31 @@ static GDEFSTOR_Result check_draft(Check * c, const char * pid,
   return rc;
 }
 
+/* A draft that holds a tree is unfinished edits to published content, and
+ * @p pid has none: ERR_INVALID, with the reason, if it has such a draft. A
+ * draft with no tree (a reservation) is not one. */
+static GDEFSTOR_Result check_unheld(Check * c, const char * pid,
+    size_t pid_len) {
+  DraftCatch d;
+  GDEFSTOR_Result rc = load_draft(c->store, c->txn, c->write->tenant,
+      c->write->tenant_len, pid, pid_len, &d);
+  if (rc != GDEFSTOR_OK) {
+    return rc == GDEFSTOR_ERR_INVALID ? GDEFSTOR_OK : rc;
+  }
+  if (d.nparts > 0) {
+    c->violated = 1;
+    if (c->reason != NULL && c->cap > 0) {
+      snprintf(c->reason, c->cap,
+          "record %.*s: a draft holds unfinished edits to published content, "
+          "and the record is not published",
+          (int)pid_len, pid);
+    }
+    rc = GDEFSTOR_ERR_INVALID;
+  }
+  draft_catch_release(&d);
+  return rc;
+}
+
 static int type_requires(const GDEFSTOR_Type * t) {
   size_t i;
   for (i = 0; i < t->n; i++) {
@@ -5551,9 +5552,10 @@ static GDEFSTOR_Result check_present(Check * c, const GDEFSTOR_Type * type,
   return rc;
 }
 
-/* The current values and the draft of a record the write touched, unless it
- * leaves the record deleted: their targets, and, where the write changed the
- * values or state of a record it leaves published, its required values. */
+/* A record the write touched. Only one left published and not deleted may hold
+ * a draft of anything. Unless it is left deleted: the targets of its current
+ * values and draft, and, where the write changed the values or state of a
+ * record it leaves published, its required values. */
 static GDEFSTOR_Result check_record(Check * c, const char * pid,
     size_t pid_len) {
   const GDEFSTOR_Type * type = NULL;
@@ -5565,14 +5567,14 @@ static GDEFSTOR_Result check_record(Check * c, const char * pid,
       c->write->tenant_len, pid, pid_len, &e);
   if (rc == GDEFSTOR_ERR_INVALID) {
     /* A reservation, or nothing. */
-    return check_draft(c, pid, pid_len, GDEFSTOR_NONE, NULL);
+    return check_unheld(c, pid, pid_len);
   }
   if (rc != GDEFSTOR_OK) {
     return rc;
   }
   if (e.deleted) {
     ent_release(c->alloc, &e);
-    return GDEFSTOR_OK;
+    return check_unheld(c, pid, pid_len);
   }
   rc = check_type(c, e.type, e.type_len, &type);
   if (rc != GDEFSTOR_OK) {
@@ -5612,12 +5614,14 @@ static GDEFSTOR_Result check_record(Check * c, const char * pid,
     rc = check_present(c, type, &items, e.source, e.source_len);
   }
   items_release(&items);
-  ent_release(c->alloc, &e);
-  /* An entity's draft is of its type, so there is nothing in one to check
-   * where the type has no targeted field. */
-  if (rc == GDEFSTOR_OK && type_targeted(type)) {
+  if (rc == GDEFSTOR_OK && !e.published) {
+    rc = check_unheld(c, pid, pid_len);
+  } else if (rc == GDEFSTOR_OK && type_targeted(type)) {
+    /* An entity's draft is of its type, so there is nothing in one to check
+     * where the type has no targeted field. */
     rc = check_draft(c, pid, pid_len, GDEFSTOR_NONE, NULL);
   }
+  ent_release(c->alloc, &e);
   return rc;
 }
 
@@ -5692,20 +5696,10 @@ static GDEFSTOR_Result scan_drafts(Check * c, const GDEFSTOR_Type * type,
   v.draft = scan_draft;
   rc = c->store->model.draft_list(c->store->model.ctx, c->txn,
       c->write->tenant, c->write->tenant_len, type->name, type->name_len, &v);
+  /* A draft the write did not touch holds values only where its record is
+   * published and not deleted, so every one that holds any counts. */
   for (i = 0; rc == GDEFSTOR_OK && i < s.holders.n; i++) {
-    Ent e;
-    int deleted = 0;
-    rc = find_entity(c->store, c->txn, c->write->tenant,
-        c->write->tenant_len, s.holders.v[i].p, s.holders.v[i].len, &e);
-    if (rc == GDEFSTOR_OK) {
-      deleted = e.deleted;
-      ent_release(c->alloc, &e);
-    } else if (rc == GDEFSTOR_ERR_INVALID) {
-      rc = GDEFSTOR_OK;
-    }
-    if (rc == GDEFSTOR_OK && !deleted) {
-      rc = check_draft(c, s.holders.v[i].p, s.holders.v[i].len, field, only);
-    }
+    rc = check_draft(c, s.holders.v[i].p, s.holders.v[i].len, field, only);
   }
   span_set_release(c->alloc, &s.holders);
   return rc;

@@ -972,8 +972,9 @@ inline std::string RecordStamp(GDEFSTOR_Store * s, const char * ns,
 }
 
 /* A tenant whose rows were written at different versions of two components:
- * revisions at blog/1, blog/2 and blog/12, a draft at blog/2 and one that
- * reserves an id at blog/1, records at core/1 and blog/3. */
+ * p1 with revisions at blog/1, blog/2 and blog/12 and a draft at blog/2, p9
+ * with a revision and a draft at blog/1, and records at core/1 and blog/3.
+ * Both records are published, as one with a draft of values is. */
 inline GDEFSTOR_Result PopulateStamped(GDEFSTOR_Store * s) {
   GDEFSTOR_Result rc = snapshot_fixture::InWrite(s, kTenant,
       [](GDEFSTOR_Write * w) {
@@ -1012,6 +1013,42 @@ inline GDEFSTOR_Result PopulateStamped(GDEFSTOR_Store * s) {
     });
   }
   if (rc == GDEFSTOR_OK) {
+    rc = snapshot_fixture::InWrite(s, kTenant, [&](GDEFSTOR_Write * w) {
+      static const char first[] =
+          "{\"format\":\"defiant-tree/1\",\"root\":{\"title\":\"nine\"}}";
+      GDEFSTOR_Type * type = nullptr;
+      GDEFSTOR_Tree * tree = nullptr;
+      GDEFSTOR_Result r = gdefstor_type_get(s, kTenant, 2, "blog.post", 9,
+          &type);
+      if (r == GDEFSTOR_OK) {
+        r = gdefstor_tree_from_json(type,
+            reinterpret_cast<const uint8_t *>(first), sizeof first - 1,
+            nullptr, &tree);
+      }
+      if (r == GDEFSTOR_OK) {
+        r = gdefstor_entity_create(w, "blog.post", 9, "p9", 2, "u1", 2, 20,
+            nullptr);
+      }
+      if (r == GDEFSTOR_OK) {
+        GDEFSTOR_RevisionMeta m = snapshot_fixture::Meta("u1", 200);
+        m.schema = "blog/1";
+        m.schema_len = 6;
+        r = gdefstor_entity_save(w, "p9", 2, 0, &m, "en", 2, tree, nullptr);
+      }
+      if (r == GDEFSTOR_OK) {
+        r = gdefstor_entity_set_state(w, "p1", 2, 1, 0, "u1", 2, 300,
+            nullptr);
+      }
+      if (r == GDEFSTOR_OK) {
+        r = gdefstor_entity_set_state(w, "p9", 2, 1, 0, "u1", 2, 300,
+            nullptr);
+      }
+      gdefstor_tree_free(tree);
+      gdefstor_type_free(type);
+      return r;
+    });
+  }
+  if (rc == GDEFSTOR_OK) {
     rc = snapshot_fixture::InWrite(s, kTenant, [](GDEFSTOR_Write * w) {
       static const char tree[] =
           "{\"format\":\"defiant-tree/1\",\"root\":{\"title\":\"draft\"}}";
@@ -1025,8 +1062,8 @@ inline GDEFSTOR_Result PopulateStamped(GDEFSTOR_Store * s) {
       GDEFSTOR_Result r = gdefstor_draft_put(w, nullptr, 0, "p1", 2, 3,
           "blog/2", 6, &t, 1);
       if (r == GDEFSTOR_OK) {
-        r = gdefstor_draft_put(w, "blog.post", 9, "p9", 2, 0, "blog/1", 6,
-            &t, 1);
+        r = gdefstor_draft_put(w, nullptr, 0, "p9", 2, 1, "blog/1", 6, &t,
+            1);
       }
       if (r == GDEFSTOR_OK) {
         r = gdefstor_record_put(w, "core.x", 6, "k", 1, "core/1", 6,
@@ -1065,7 +1102,7 @@ TEST_F(ModelSnapshot, EveryRowKeepsItsSchemaStampThroughAnExportAndAnImport) {
       }
     }
   }
-  EXPECT_EQ(7u, spelled);
+  EXPECT_EQ(8u, spelled);
   std::string why;
   ASSERT_EQ(GDEFSTOR_OK, snapshot_fixture::Import(copy, kTenant, zip, &why))
       << why;
@@ -1077,8 +1114,8 @@ TEST_F(ModelSnapshot, EveryRowKeepsItsSchemaStampThroughAnExportAndAnImport) {
   EXPECT_EQ("core/1", RecordStamp(copy, "core.x", "k"));
   EXPECT_EQ("blog/3", RecordStamp(copy, "core.x", "e"));
   EXPECT_EQ(zip, snapshot_fixture::Export(copy, kTenant));
-  /* The reserving draft becomes revision 1 of p9, at its own stamp, though
-   * the apply's meta says another. */
+  /* p9's draft becomes revision 2, at its own stamp, though the apply's meta
+   * says another. */
   ASSERT_EQ(GDEFSTOR_OK, snapshot_fixture::InWrite(copy, kTenant,
       [](GDEFSTOR_Write * w) {
     GDEFSTOR_RevisionMeta m = snapshot_fixture::Meta("u2", 900);
@@ -1086,10 +1123,10 @@ TEST_F(ModelSnapshot, EveryRowKeepsItsSchemaStampThroughAnExportAndAnImport) {
     m.schema_len = 6;
     uint64_t rev = 0;
     GDEFSTOR_Result r = gdefstor_draft_apply(w, "p9", 2, &m, &rev);
-    EXPECT_EQ(1u, rev);
+    EXPECT_EQ(2u, rev);
     return r;
   }));
-  EXPECT_EQ("blog/1", RevisionStamps(copy, "p9"));
+  EXPECT_EQ("blog/1 blog/1", RevisionStamps(copy, "p9"));
 }
 
 /* A stamp is `<component>/<version>`: a write without one, or with anything

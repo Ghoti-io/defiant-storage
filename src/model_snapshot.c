@@ -2526,6 +2526,36 @@ static int ent_deleted(const GDEFSTOR_SnapModel * m, const SEnt * e) {
   return e->nstate > 0 && m->states[e->state0 + e->nstate - 1].deleted;
 }
 
+/* A record with no state is unpublished. */
+static int ent_published(const GDEFSTOR_SnapModel * m, const SEnt * e) {
+  return e->nstate > 0 && m->states[e->state0 + e->nstate - 1].published;
+}
+
+/* A draft that holds a tree is of a published record that is not deleted: a
+ * reservation, an unpublished record and a deleted one have only a draft with
+ * no tree. */
+static GDEFSTOR_Result check_holder(const GDEFSTOR_SnapModel * m,
+    const SEnt * e, const SDraft * d, char * reason, size_t cap) {
+  GDEFSTOR_DraftPart * parts = NULL;
+  size_t n = 0;
+  GDEFSTOR_Result rc;
+  if (e != NULL && ent_published(m, e) && !ent_deleted(m, e)) {
+    return GDEFSTOR_OK;
+  }
+  rc = gdefstor_model_draft_unpack(m->alloc, d->json, d->json_len, &parts, &n);
+  gcu_allocator_free(m->alloc, parts);
+  if (rc == GDEFSTOR_OK && n > 0) {
+    if (reason != NULL && cap > 0) {
+      snprintf(reason, cap,
+          "record %.*s: a draft holds unfinished edits to published content, "
+          "and the record is not published, so nothing was written",
+          (int)d->pid_len, d->pid);
+    }
+    rc = GDEFSTOR_ERR_CORRUPT;
+  }
+  return rc;
+}
+
 /* Every current value and every draft value of a targeted field, of a record
  * that is not deleted, names a record or reservation of a listed type. */
 static GDEFSTOR_Result check_targets(const GDEFSTOR_SnapModel * m,
@@ -2565,10 +2595,6 @@ static GDEFSTOR_Result check_targets(const GDEFSTOR_SnapModel * m,
   }
   for (i = 0; rc == GDEFSTOR_OK && i < m->ndrafts; i++) {
     const SDraft * d = &m->drafts[i];
-    const SEnt * e = ent_by_pid(m, by_pid, d->pid, d->pid_len);
-    if (e != NULL && ent_deleted(m, e)) {
-      continue;
-    }
     t.type = m->types[find_type(m, d->type, d->type_len)].decl;
     rc = gdefstor_model_draft_refs(m->alloc, t.type, d->json, d->json_len,
         check_target, &t);
@@ -2639,6 +2665,8 @@ GDEFSTOR_Result gdefstor_snap_model_check(GDEFSTOR_SnapModel * m,
                           d->base > e->revision)) ||
         (e == NULL && d->base != 0)) {
       rc = GDEFSTOR_ERR_CORRUPT;
+    } else {
+      rc = check_holder(m, e, d, reason, cap);
     }
   }
   if (rc == GDEFSTOR_OK) {

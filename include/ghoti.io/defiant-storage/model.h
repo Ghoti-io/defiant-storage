@@ -265,7 +265,8 @@ GDEFSTOR_API GDEFSTOR_Result gdefstor_write_type_get(GDEFSTOR_Write * write,
 
 /**
  * @brief Check what a commit holds everything the write changed to: the target
- * types of references, and the required values of published records.
+ * types of references, the required values of published records, and that only
+ * a published record has a draft of values.
  *
  * The target rule: each current value and each draft value of a reference field with
  * targets, in every language and group item, of a record that is not deleted,
@@ -292,6 +293,12 @@ GDEFSTOR_API GDEFSTOR_Result gdefstor_write_type_get(GDEFSTOR_Write * write,
  * state that leaves it published. A record with no revision has no values.
  * Unpublished and deleted records are exempt, and a snapshot import does not
  * apply the rule, since a store may validly hold such records.
+ *
+ * The draft rule: a draft that holds any tree is of a record that exists, is
+ * published and is not deleted, since it is unfinished edits to published
+ * content. It is checked for every record the write touched: a draft put, a
+ * state set. A draft with no tree, which is all a reservation may be, may be of
+ * any record or of none. A snapshot import holds the snapshot to it.
  *
  * gdefstor_write_commit() runs this check itself and aborts the write when it
  * fails, so it cannot be skipped. Calling it first is for the caller that
@@ -584,7 +591,9 @@ GDEFSTOR_API GDEFSTOR_Result gdefstor_tree_to_json(const GDEFSTOR_Type * type,
  * @brief Create an entity: reserve its row and record who created it and when.
  *
  * It has no revision until the first save. The public id must be unused in
- * the tenant, by an entity of any type and by a draft that reserved it.
+ * the tenant, by an entity of any type and by a draft that reserved it; a
+ * reservation is taken up by deleting its draft and creating the entity in the
+ * same write.
  *
  * @param creator The creating principal's public id, or empty for the system.
  * @param out_row Receives the internal row. May be NULL. Never leaves the server.
@@ -943,7 +952,7 @@ typedef struct GDEFSTOR_DraftTree {
   const uint8_t * json;   ///< The language's whole tree, `defiant-tree/1`.
   size_t json_len;        ///< Its length.
   /** Non-zero marks the source language, as GDEFSTOR_LanguageTree::is_source.
-   * A draft for a reserved id that holds trees marks one, or holds one tree. */
+   * A draft of a record with no revision that holds several trees marks one. */
   int is_source;
 } GDEFSTOR_DraftTree;
 
@@ -955,9 +964,12 @@ typedef struct GDEFSTOR_DraftTree {
  * For an entity that exists, @p type is NULL or its type and @p base_revision
  * is at most its newest. For a public id with no entity, the draft reserves it
  * (gdefstor_entity_create() then refuses it): @p type is required and
- * declared, and @p base_revision is 0. Each JSON is checked to be well formed
- * now; it is validated against the type when applied. Nothing outside the
- * draft is written. The stored draft is one JSON document (`defiant-draft/1`,
+ * declared, and @p base_revision is 0. A draft that holds trees is unfinished
+ * edits to published content, so the write that would leave one on an id with
+ * no entity, or on a record that is unpublished or deleted, is refused when it
+ * commits (gdefstor_write_check()); a reservation is a draft with no tree.
+ * Each JSON is checked to be well formed now; it is validated against the type
+ * when applied. Nothing outside the draft is written. The stored draft is one JSON document (`defiant-draft/1`,
  * model.md) holding each language's tree as given, and @p schema, the stamp
  * of the shape those trees are in (gdefstor_schema_parse()), beside it.
  *
@@ -1065,9 +1077,9 @@ GDEFSTOR_API GDEFSTOR_Result gdefstor_draft_delete(GDEFSTOR_Write * write,
  * written in, never @p meta's (which may be empty here): a draft put at an
  * older version of its component's schema is applied as data of that version.
  *
- * For a reserved id this first creates the entity, with @p meta's who and when
- * as its creator and creation time. When the head has moved since the draft's
- * base this is ::GDEFSTOR_ERR_CONFLICT, nothing is written and the draft stays.
+ * A reservation has no entity and no published content to edit, so it is
+ * ::GDEFSTOR_ERR_INVALID and nothing is created. When the head has moved since
+ * the draft's base this is ::GDEFSTOR_ERR_CONFLICT, nothing is written and the draft stays.
  * A draft whose tree equals the current one writes no revision and is deleted.
  *
  * @param out_revision As gdefstor_entity_save().

@@ -510,6 +510,7 @@ TEST_F(ModelLanguage, ADraftHoldsEveryLanguageItChanges) {
   Node en = Article("One", 1);
   Node fr = Article("Un", 1);
   ASSERT_EQ(GDEFSTOR_OK, SaveLangs("a1", 0, {{"en", &en}, {"fr", &fr}}));
+  ASSERT_EQ(GDEFSTOR_OK, Publish("a1"));
   GDEFSTOR_Type * type = nullptr;
   ASSERT_EQ(GDEFSTOR_OK, gdefstor_type_get(store, kTenant, 2, kArticle,
       std::strlen(kArticle), &type));
@@ -586,18 +587,19 @@ TEST_F(ModelLanguage, ADraftHoldsEveryLanguageItChanges) {
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, InWrite([&](GDEFSTOR_Write * w) {
     return gdefstor_draft_put(w, nullptr, 0, "a1", 2, 2, kStamp, kStampLen, t, 2);
   }));
-  /* A reserved id: the entity and its two trees in one revision, one of
-   * them marked as the source. */
+  /* A published record with no revision: the two trees are its first, one
+   * of them marked as the source. */
   t[1].language = "de";
+  ASSERT_EQ(GDEFSTOR_OK, Create(kArticle, "a9"));
+  ASSERT_EQ(GDEFSTOR_OK, Publish("a9"));
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, InWrite([&](GDEFSTOR_Write * w) {
-    return gdefstor_draft_put(w, kArticle, std::strlen(kArticle), "a9", 2, 0,
-        kStamp, kStampLen, t, 2);
+    return gdefstor_draft_put(w, nullptr, 0, "a9", 2, 0, kStamp, kStampLen, t,
+        2);
   }));
   t[0].is_source = 1;
   ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
-    return gdefstor_draft_put(w, kArticle, std::strlen(kArticle), "a9", 2, 0,
-        kStamp, kStampLen,
-        t, 2);
+    return gdefstor_draft_put(w, nullptr, 0, "a9", 2, 0, kStamp, kStampLen, t,
+        2);
   }));
   ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
     return gdefstor_draft_apply(w, "a9", 2, &m, &rev);
@@ -683,7 +685,8 @@ TEST_F(ModelLanguage, TheFirstRevisionRecordsTheSourceLanguage) {
   EXPECT_EQ("de", source("a2"));
 }
 
-/* A draft of a reserved id says which of its trees is the source. */
+/* A draft of a record with no revision says which of its trees is the
+ * source. */
 TEST_F(ModelLanguage, ADraftCarriesTheSourceLanguage) {
   std::string json;
   {
@@ -709,6 +712,8 @@ TEST_F(ModelLanguage, ADraftCarriesTheSourceLanguage) {
   t[1] = t[0];
   t[1].language = "fr";
   t[1].is_source = 1;
+  ASSERT_EQ(GDEFSTOR_OK, Create(kArticle, "a9"));
+  ASSERT_EQ(GDEFSTOR_OK, Publish("a9"));
   ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
     return gdefstor_draft_put(w, kArticle, std::strlen(kArticle), "a9", 2, 0,
         kStamp, kStampLen, t, 2);
@@ -1636,6 +1641,7 @@ TEST_F(ModelShared, AnUntranslatedItemRoundTripsThroughJsonAndADraft) {
   d.language_len = 2;
   d.json = j;
   d.json_len = len;
+  ASSERT_EQ(GDEFSTOR_OK, Publish("n1"));
   ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
     return gdefstor_draft_put(w, nullptr, 0, "n1", 2, 2, kStamp, kStampLen, &d,
         1);
@@ -1733,6 +1739,7 @@ TEST_F(ModelShared, ADraftsEmptyListIsApplied) {
   d[0].json_len = len;
   d[1] = d[0];
   d[1].language = "fr";
+  ASSERT_EQ(GDEFSTOR_OK, Publish("w1"));
   ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
     return gdefstor_draft_put(w, nullptr, 0, "w1", 2, 2, kStamp, kStampLen, d,
         2);
@@ -2662,6 +2669,7 @@ TEST_F(ModelFallback, EveryListStaysMarked) {
   d.language_len = 2;
   d.json = j;
   d.json_len = len;
+  ASSERT_EQ(GDEFSTOR_OK, Publish("p1"));
   ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
     return gdefstor_draft_put(w, nullptr, 0, "p1", 2, 1, kStamp, kStampLen,
         &d, 1);

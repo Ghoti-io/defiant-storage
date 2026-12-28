@@ -133,7 +133,8 @@ anything is written, and content an export does not write is
 member's type, a public id twice, places that are not 1 to n, revisions that
 are not 1 to the newest, a version outside them, closed before it opened,
 named twice or with an id past `last_item`, a value its field refuses, a
-draft of an undeclared type or based past its entity's head, a duplicate
+draft of an undeclared type or based past its entity's head, a draft holding a
+tree for anything but a published record that is not deleted, a duplicate
 record, counter or outbox row, an outbox row past its stream's counter. It
 writes into a tenant that holds no truth (else `GDEFSTOR_ERR_INVALID`), in one
 write: the declarations, the entities in their order with their states, each

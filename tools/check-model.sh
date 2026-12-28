@@ -43,8 +43,8 @@ plant stale-base-accepted src/model.c testModel \
 # A draft is applied on whatever the head is now, not on its base.
 plant draft-on-moved-head src/model.c testModel \
   'ModelDraft.AppliedOnAMovedHeadIsRefused' \
-  '  if (rc == GDEFSTOR_OK && exists && e.revision != c.base) {' \
-  '  if (rc == GDEFSTOR_OK && exists && 0) {'
+  '  if (rc == GDEFSTOR_OK && e.revision != c.base) {' \
+  '  if (rc == GDEFSTOR_OK && 0) {'
 
 # Renumbering spread over revisions: only half the siblings are renumbered in
 # the revision that needed it.
@@ -488,5 +488,17 @@ plant commit-required-skipped src/model.c testModel \
   'ModelRequired.PublishingNeedsThemAtEveryDepth' \
   '    rc = check_present(c, type, &items, e.source, e.source_len);' \
   '    rc = GDEFSTOR_OK;'
+
+# A draft of values left on a record that is not published.
+plant unheld-draft-accepted src/model.c testModel \
+  'ModelDraft.OnlyAPublishedRecordHoldsADraftOfValues' \
+  '  if (d.nparts > 0) {' \
+  '  if (0) {'
+
+# A snapshot with such a draft imported.
+plant snapshot-unheld-draft-accepted src/model_snapshot.c testModel \
+  'ModelTargets.ASnapshotWithADraftOfAnUnpublishedRecordIsNotImported' \
+  '  if (rc == GDEFSTOR_OK && n > 0) {' \
+  '  if (rc == GDEFSTOR_OK && n > 0 && 0) {'
 
 plant_finish

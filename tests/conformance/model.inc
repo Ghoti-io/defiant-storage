@@ -368,6 +368,14 @@ class ModelTest : public ::testing::Test {
     });
   }
 
+  /* Only a published record takes a draft of anything. */
+  GDEFSTOR_Result Publish(const std::string & pid) {
+    return InWrite([&](GDEFSTOR_Write * w) {
+      return gdefstor_entity_set_state(w, pid.data(), pid.size(), 1, 0, "u1",
+          2, 9000, nullptr);
+    });
+  }
+
   GDEFSTOR_Result Save(const std::string & pid, uint64_t base,
       const GDEFSTOR_Tree * tree, uint64_t * out = nullptr,
       const char * who = "u1") {
@@ -1772,6 +1780,14 @@ TEST_F(ModelOrder, RenumberingHappensInOneRevision) {
 
 class ModelDraft : public ModelSave {
  protected:
+  /* A draft with no tree: all there is of an id that is reserved. */
+  GDEFSTOR_Result Reserve(const char * type, const char * pid) {
+    return InWrite([&](GDEFSTOR_Write * w) {
+      return gdefstor_draft_put(w, type, std::strlen(type), pid,
+          std::strlen(pid), 0, kStamp, kStampLen, nullptr, 0);
+    });
+  }
+
   std::string Json(const Node & n) {
     GDEFSTOR_Type * type = nullptr;
     EXPECT_EQ(GDEFSTOR_OK, gdefstor_type_get(store, kTenant, 2, kPo,
@@ -1850,6 +1866,7 @@ TEST_F(ModelDraft, JsonRoundTripsTheTree) {
 
 TEST_F(ModelDraft, AppliedOnAMovedHeadIsRefused) {
   SetUpPo();
+  ASSERT_EQ(GDEFSTOR_OK, Publish("po1"));
   Node draft = Current("po1");
   draft.Set("total", Decimal(42));
   ASSERT_EQ(GDEFSTOR_OK, Put("po1", 1, Json(draft)));
@@ -1875,6 +1892,7 @@ TEST_F(ModelDraft, AppliedOnAMovedHeadIsRefused) {
 
 TEST_F(ModelDraft, DeletingADraftLeavesRevisionsUntouched) {
   SetUpPo();
+  ASSERT_EQ(GDEFSTOR_OK, Publish("po1"));
   std::string truth_before = Dump(GDEFSTOR_MODEL_TRUTH);
   std::string current_before = Dump(GDEFSTOR_MODEL_CURRENT);
   Node draft = Current("po1");
@@ -1894,53 +1912,120 @@ TEST_F(ModelDraft, DeletingADraftLeavesRevisionsUntouched) {
 
 TEST_F(ModelDraft, ADraftReservesItsPublicId) {
   ASSERT_EQ(GDEFSTOR_OK, Declare(kPo, PurchaseOrder()));
-  ASSERT_EQ(GDEFSTOR_OK, Put("new1", 0, Json(PoTree("PO-9", 1, "c")), kPo));
-  /* No entity row until it is applied, and the id is taken. */
+  ASSERT_EQ(GDEFSTOR_OK, Reserve(kPo, "new1"));
+  /* No entity row, and the id is taken. */
   GDEFSTOR_Entity * e = nullptr;
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, gdefstor_entity_get(store, kTenant, 2, "new1",
       4, &e));
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, Create(kPo, "new1"));
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, Put("new2", 1, Json(PoTree("PO-9", 1, "c")),
       kPo));
-  uint64_t rev = 0;
-  ASSERT_EQ(GDEFSTOR_OK, Apply("new1", &rev));
-  EXPECT_EQ(1u, rev);
-  ASSERT_EQ(GDEFSTOR_OK, gdefstor_entity_get(store, kTenant, 2, "new1", 4, &e));
-  GDEFSTOR_EntityInfo info;
-  std::memset(&info, 0, sizeof info);
-  info.size = sizeof info;
-  gdefstor_entity_info(e, &info);
-  EXPECT_EQ("editor", std::string(info.creator, info.creator_len));
-  EXPECT_EQ(7000, info.created_ms);
-  EXPECT_EQ(1u, info.revision);
-  gdefstor_entity_free(e);
-  EXPECT_EQ(NoIds(PoTree("PO-9", 1, "c")), NoIds(Current("new1")));
+  /* There is no published content for it to edit, so applying it creates
+   * nothing: the reservation goes and the entity is made in its place. */
+  std::string before = Dump(GDEFSTOR_MODEL_TRUTH);
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, Apply("new1"));
+  EXPECT_EQ(before, Dump(GDEFSTOR_MODEL_TRUTH));
+  EXPECT_TRUE(HasDraft("new1"));
+  EXPECT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
+    GDEFSTOR_Result rc = gdefstor_draft_delete(w, "new1", 4);
+    return rc != GDEFSTOR_OK ? rc
+        : gdefstor_entity_create(w, kPo, std::strlen(kPo), "new1", 4, "u1", 2,
+              1, nullptr);
+  }));
   EXPECT_FALSE(HasDraft("new1"));
+}
+
+/* A draft holding a tree is unfinished edits to published content: a commit
+ * that would leave one on anything else is refused, whichever side of it the
+ * write changed. */
+TEST_F(ModelDraft, OnlyAPublishedRecordHoldsADraftOfValues) {
+  ASSERT_EQ(GDEFSTOR_OK, Declare(kPo, PurchaseOrder()));
+  GDEFSTOR_Tree * first = Build(PoTree("PO-1", 1, "c"));
+  ASSERT_EQ(GDEFSTOR_OK, Create(kPo, "p1"));
+  ASSERT_EQ(GDEFSTOR_OK, Save("p1", 0, first));
+  gdefstor_tree_free(first);
+  const std::string json = Json(Current("p1"));
+  auto refused = [&](const char * pid,
+      const std::function<GDEFSTOR_Result(GDEFSTOR_Write *)> & body) {
+    std::string before = Dump(GDEFSTOR_MODEL_TRUTH);
+    GDEFSTOR_Write * w = nullptr;
+    char reason[256] = "";
+    ASSERT_EQ(GDEFSTOR_OK,
+        gdefstor_write_begin(store, kTenant, 2, nullptr, &w));
+    ASSERT_EQ(GDEFSTOR_OK, body(w));
+    EXPECT_EQ(GDEFSTOR_ERR_INVALID,
+        gdefstor_write_check(w, reason, sizeof reason));
+    EXPECT_EQ(GDEFSTOR_ERR_INVALID, gdefstor_write_commit(w));
+    EXPECT_EQ(std::string("record ") + pid +
+            ": a draft holds unfinished edits to published content, and the "
+            "record is not published",
+        reason);
+    EXPECT_EQ(before, Dump(GDEFSTOR_MODEL_TRUTH));
+  };
+  auto put = [&](GDEFSTOR_Write * w, const char * pid, const char * type,
+      uint64_t base) {
+    return DraftPut(w, type, type == nullptr ? 0 : std::strlen(type), pid,
+        std::strlen(pid), base,
+        reinterpret_cast<const uint8_t *>(json.data()), json.size());
+  };
+  auto state = [](GDEFSTOR_Write * w, int published, int deleted) {
+    return gdefstor_entity_set_state(w, "p1", 2, published, deleted, "u1", 2,
+        9000, nullptr);
+  };
+  /* Never published, and a reservation. */
+  refused("p1", [&](GDEFSTOR_Write * w) { return put(w, "p1", nullptr, 1); });
+  refused("r1", [&](GDEFSTOR_Write * w) { return put(w, "r1", kPo, 0); });
+  /* Published in the same write, in either order, it is accepted. */
+  ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
+    GDEFSTOR_Result rc = put(w, "p1", nullptr, 1);
+    return rc != GDEFSTOR_OK ? rc : state(w, 1, 0);
+  }));
+  /* While it has the draft it can be neither unpublished nor deleted. */
+  refused("p1", [&](GDEFSTOR_Write * w) { return state(w, 0, 0); });
+  refused("p1", [&](GDEFSTOR_Write * w) { return state(w, 1, 1); });
+  /* With the draft gone in the same write, it can. */
+  ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
+    GDEFSTOR_Result rc = state(w, 0, 0);
+    return rc != GDEFSTOR_OK ? rc : gdefstor_draft_delete(w, "p1", 2);
+  }));
+  refused("p1", [&](GDEFSTOR_Write * w) { return put(w, "p1", nullptr, 1); });
+  ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
+    return state(w, 1, 1);
+  }));
+  refused("p1", [&](GDEFSTOR_Write * w) { return put(w, "p1", nullptr, 1); });
+  /* A draft with no tree is not a draft of anything. */
+  EXPECT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
+    return gdefstor_draft_put(w, nullptr, 0, "p1", 2, 1, kStamp, kStampLen,
+        nullptr, 0);
+  }));
 }
 
 TEST_F(ModelDraft, ADraftIsValidatedWhenApplied) {
   ASSERT_EQ(GDEFSTOR_OK, Declare(kPo, PurchaseOrder()));
   const std::string bad =
       "{\"format\":\"defiant-tree/1\",\"root\":{\"nope\":1}}";
-  ASSERT_EQ(GDEFSTOR_OK, Put("n1", 0, bad, kPo));
+  ASSERT_EQ(GDEFSTOR_OK, Create(kPo, "n1"));
+  GDEFSTOR_Tree * one = Build(PoTree("PO-1", 1, "c"));
+  ASSERT_EQ(GDEFSTOR_OK, Save("n1", 0, one));
+  gdefstor_tree_free(one);
+  ASSERT_EQ(GDEFSTOR_OK, Publish("n1"));
+  ASSERT_EQ(GDEFSTOR_OK, Put("n1", 1, bad));
   std::string before = Dump(GDEFSTOR_MODEL_TRUTH);
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, Apply("n1"));
-  /* Nothing was created. */
+  /* Nothing was written. */
   EXPECT_EQ(before, Dump(GDEFSTOR_MODEL_TRUTH));
   /* Not JSON, or not a tree, is refused at put. */
-  EXPECT_EQ(GDEFSTOR_ERR_INVALID, Put("n2", 0, "{", kPo));
-  EXPECT_EQ(GDEFSTOR_ERR_INVALID, Put("n2", 0, "[]", kPo));
-  EXPECT_EQ(GDEFSTOR_ERR_INVALID, Put("n2", 0, "{\"root\":{}}", kPo));
-  EXPECT_EQ(GDEFSTOR_ERR_INVALID, Put("n2", 0, bad, "site.none"));
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, Put("n1", 1, "{"));
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, Put("n1", 1, "[]"));
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, Put("n1", 1, "{\"root\":{}}"));
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, Reserve("site.none", "n2"));
   /* A draft that became invalid when the type changed is refused at apply to
    * published content. */
   ASSERT_EQ(GDEFSTOR_OK, Create(kPo, "n3"));
   GDEFSTOR_Tree * whole = Build(PoTree("PO-3", 1, "c"));
   ASSERT_EQ(GDEFSTOR_OK, Save("n3", 0, whole));
   gdefstor_tree_free(whole);
-  ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
-    return gdefstor_entity_set_state(w, "n3", 2, 1, 0, "u1", 2, 1, nullptr);
-  }));
+  ASSERT_EQ(GDEFSTOR_OK, Publish("n3"));
   Node draft = Current("n3");
   draft.Set("total", Decimal(2));
   ASSERT_EQ(GDEFSTOR_OK, Put("n3", 1, Json(draft)));
@@ -2007,10 +2092,6 @@ TEST_F(ModelRequired, AnUnpublishedRecordIsSavedWithoutThem) {
   Node bare;
   EXPECT_EQ(GDEFSTOR_OK, SaveNode("p1", bare));
   EXPECT_EQ(2u, Head("p1"));
-  /* A draft of one applies just the same, and creates one from a
-   * reservation. */
-  ASSERT_EQ(GDEFSTOR_OK, Put("r1", 0, Json(NoNumber()), kPo));
-  EXPECT_EQ(GDEFSTOR_OK, Apply("r1"));
 }
 
 TEST_F(ModelRequired, PublishingNeedsThemAtEveryDepth) {
@@ -2090,6 +2171,9 @@ TEST_F(ModelRequired, APublishedRecordIsNeverLeftWithoutThem) {
   EXPECT_EQ(2u, Head("p1"));
   EXPECT_EQ(Lines(before, 'I'), Lines(Dump(GDEFSTOR_MODEL_TRUTH), 'I'));
   /* A deleted one is exempt, and cannot come back published without them. */
+  ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
+    return gdefstor_draft_delete(w, "p1", 2);
+  }));
   ASSERT_EQ(GDEFSTOR_OK, State("p1", 1, 1));
   ASSERT_EQ(GDEFSTOR_OK, SaveNode("p1", cut));
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, State("p1", 1, 0));
@@ -4481,10 +4565,32 @@ inline GDEFSTOR_Result OomScenario(const GDEFSTOR_Allocator * alloc) {
   uint8_t * fresh = nullptr;
   size_t fresh_len = 0;
   if (rc == GDEFSTOR_OK) {
-    /* A new entity's draft names no ids. */
+    /* A second entity, whose draft names no ids. */
     t = Build(PoTree("PO-2", 5, "c1"));
     rc = t == nullptr ? GDEFSTOR_ERR_OOM
                       : gdefstor_tree_to_json(type, t, &fresh, &fresh_len);
+    if (rc == GDEFSTOR_OK) {
+      rc = in_write([&](GDEFSTOR_Write * w) {
+        GDEFSTOR_Result r = gdefstor_draft_put(w, kPo, std::strlen(kPo), "po2",
+            3, 0, kStamp, kStampLen, nullptr, 0);
+        if (r == GDEFSTOR_OK) {
+          r = gdefstor_draft_delete(w, "po2", 3);
+        }
+        if (r == GDEFSTOR_OK) {
+          r = gdefstor_entity_create(w, kPo, std::strlen(kPo), "po2", 3, "u1",
+              2, 3, nullptr);
+        }
+        if (r == GDEFSTOR_OK) {
+          r = gdefstor_entity_save(w, "po2", 3, 0, &m, kLang, kLangLen, t,
+              nullptr);
+        }
+        if (r == GDEFSTOR_OK) {
+          r = gdefstor_entity_set_state(w, "po2", 3, 1, 0, "u1", 2, 4,
+              nullptr);
+        }
+        return r;
+      });
+    }
     gdefstor_tree_free(t);
     t = nullptr;
   }
@@ -4493,8 +4599,7 @@ inline GDEFSTOR_Result OomScenario(const GDEFSTOR_Allocator * alloc) {
       GDEFSTOR_Result r = DraftPut(w, nullptr, 0, "po1", 3, 3, bytes,
           len);
       if (r == GDEFSTOR_OK) {
-        r = DraftPut(w, kPo, std::strlen(kPo), "po2", 3, 0, fresh,
-            fresh_len);
+        r = DraftPut(w, nullptr, 0, "po2", 3, 1, fresh, fresh_len);
       }
       if (r == GDEFSTOR_OK) {
         r = gdefstor_draft_apply(w, "po1", 3, &m, nullptr);
@@ -5166,8 +5271,13 @@ class Sweep {
     entities_.push_back(e);
   }
 
-  /* Save @p want (ids for kept items, 0 for new) on entity @p e. */
+  /* Save @p want (ids for kept items, 0 for new) on entity @p e. A draft is
+   * held by a published record only, so one about to take it is published
+   * first. */
   void SaveTree(MEntity & e, Node want, bool via_draft) {
+    if (via_draft && (e.published == 0 || e.deleted != 0)) {
+      SetState(e, 1, 0);
+    }
     uint64_t head = e.snaps.size() - 1;
     Node input = want;
     Strip(input, decl_);
@@ -5274,6 +5384,10 @@ class Sweep {
   void State(MEntity & e) {
     int pub = static_cast<int>(Pick(2));
     int del = Chance(0.2) ? 1 : 0;
+    SetState(e, pub, del);
+  }
+
+  void SetState(MEntity & e, int pub, int del) {
     ASSERT_EQ(GDEFSTOR_OK, t_->InWrite([&](GDEFSTOR_Write * w) {
       return gdefstor_entity_set_state(w, e.pid.data(), e.pid.size(), pub, del,
           "u1", 2, 1, nullptr);
