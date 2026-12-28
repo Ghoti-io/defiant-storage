@@ -264,9 +264,10 @@ GDEFSTOR_API GDEFSTOR_Result gdefstor_write_type_get(GDEFSTOR_Write * write,
     const char * type, size_t type_len, GDEFSTOR_Type ** out_type);
 
 /**
- * @brief Check the target types of everything the write changed.
+ * @brief Check what a commit holds everything the write changed to: the target
+ * types of references, and the required values of published records.
  *
- * The rule: each current value and each draft value of a reference field with
+ * The target rule: each current value and each draft value of a reference field with
  * targets, in every language and group item, of a record that is not deleted,
  * is the public id of a record or reservation of a listed type, in the same
  * tenant. Retired fields are not checked, and neither is history. Whether the
@@ -279,6 +280,18 @@ GDEFSTOR_API GDEFSTOR_Result gdefstor_write_type_get(GDEFSTOR_Write * write,
  * write narrowed (a type dropped, targets given to a field that had none or
  * that was retired, a new field); and, when the write removed a reserved id
  * or reserved it for another type, every value and draft that holds it.
+ *
+ * The required rule: a record that is published and not deleted has, in its
+ * source language, a value or item for every required field, and each
+ * per-language list's items have theirs. A translation may leave anything out,
+ * and retired fields are not required. It is checked for the records whose
+ * values or published or deleted state the write changed: a save, a revert, a
+ * draft applied, a language removed, a state set. So declaring a field
+ * required reads no record; a published record that lacks it stays as it is,
+ * takes a draft put or deleted, and is refused at its next change of values or
+ * state that leaves it published. A record with no revision has no values.
+ * Unpublished and deleted records are exempt, and a snapshot import does not
+ * apply the rule, since a store may validly hold such records.
  *
  * gdefstor_write_commit() runs this check itself and aborts the write when it
  * fails, so it cannot be skipped. Calling it first is for the caller that
@@ -624,7 +637,9 @@ GDEFSTOR_API void gdefstor_entity_free(GDEFSTOR_Entity * entity);
 /**
  * @brief Append a state change (published, soft-deleted) with its actor and time.
  *
- * A state equal to the newest one appends nothing.
+ * A state equal to the newest one appends nothing. A record the write leaves
+ * published and not deleted must then have its required values, or the commit
+ * refuses (gdefstor_write_check()).
  *
  * @param out_changed Set to 1 when a row was appended, 0 when not. May be NULL.
  */
@@ -699,9 +714,13 @@ typedef struct GDEFSTOR_LanguageTree {
  * ::GDEFSTOR_ERR_INVALID. Sibling order among shared items is ignored there.
  * A shared item or a translatable value it leaves out loses that language's
  * translation. When a save names both, the source tree applies first.
- * Removing a shared item removes it from every language. Required fields are
- * required of the source language only (and, inside a per-language list, of
- * each list's own items). The source language cannot be removed.
+ * Removing a shared item removes it from every language. The source language
+ * cannot be removed.
+ *
+ * Required fields are not a save's rule. A record the write leaves published
+ * and not deleted must have them when the write commits, of the source
+ * language only (and, inside a per-language list, of each list's own items):
+ * see gdefstor_write_check(). A record that is not published may lack any.
  *
  * @param trees The languages, each at most once, at most
  *   ::GDEFSTOR_MODEL_MAX_LANGUAGES. May be NULL when @p count is 0 (a save

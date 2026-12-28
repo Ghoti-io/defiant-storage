@@ -191,9 +191,10 @@ not this; they stay deferred.
   that revision records which languages' rows it changed (sorted, joined by
   `,`: `GDEFSTOR_RevisionInfo::languages`; the empty-language rows count as
   the source's).
-- **Required fields** are required of the source language. A translation may
+- **Required fields** are required of published records, when a write commits
+  (Required values, below), and of the source language only. A translation may
   leave anything out; inside a per-language list, each list's items are held
-  to their own requirements.
+  to their own requirements. A save refuses nothing for a missing value.
 - **Removal** is explicit: `gdefstor_entity_remove_language()`, or a
   `GDEFSTOR_LanguageTree` whose tree is NULL in a save, removes a
   translation's values and lists in a revision. The source language cannot be
@@ -265,6 +266,29 @@ not this; they stay deferred.
 - **Only a query falls back.** A tree read is one language's layer exactly: a
   translatable field is absent in a language that has not translated it, so
   that a tree can be saved back as it was read.
+
+## Required values
+
+A field declared required (`GDEFSTOR_FIELD_REQUIRED`) is a rule of published
+content, not of saving. A record that is not published, or is deleted, may
+lack any required value, so unfinished work can be saved.
+
+**The rule.** A record that is published and not deleted has, in its source
+language, a value or at least one item for every required field, at every
+depth of the items it holds, and each item of a per-language list has its own.
+Retired fields are not required. A record with no revision has no values.
+
+**When.** As the target rule (below): `gdefstor_write_commit()` checks it,
+and `gdefstor_write_check()` says which field. It reads the records whose
+values or published or deleted state the write changed: by a save, a revert, a
+draft applied, a language removed or a state set. Putting or deleting a draft
+changes neither.
+
+So declaring a field required reads no record and never fails for one that
+lacks it. That record stays published; it is refused at its next change of
+values or state that leaves it published, until the change gives the value.
+Unpublishing or deleting it is not refused. A snapshot import does not apply
+the rule, since a store may validly hold such records.
 
 ## Entities and states
 
@@ -653,7 +677,8 @@ write, each operation sees the write's own earlier ones. An operation
 refused before it reached the backend leaves the
 write usable; one that failed after (an I/O error, a full allocator) marks it
 broken, and its commit aborts and returns that error. A commit also checks
-the target types of what the write changed (Target types). Records, counters and
+what the write changed: the target types (Target types) and the required
+values of published records (Required values). Records, counters and
 outbox appends are entity operations; the outbox's claim, delivery and
 failure calls each open a write of their own.
 

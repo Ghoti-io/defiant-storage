@@ -483,4 +483,10 @@ plant snapshot-targets-not-checked src/model_snapshot.c testModel \
   '    rc = check_targets(m, by_pid, reason, cap);' \
   '    rc = ((void)reason, (void)cap, GDEFSTOR_OK);'
 
+# A published record's required values are not read when a write commits.
+plant commit-required-skipped src/model.c testModel \
+  'ModelRequired.PublishingNeedsThemAtEveryDepth' \
+  '    rc = check_present(c, type, &items, e.source, e.source_len);' \
+  '    rc = GDEFSTOR_OK;'
+
 plant_finish

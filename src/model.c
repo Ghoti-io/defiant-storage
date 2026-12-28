@@ -117,6 +117,16 @@ static GDEFSTOR_Result touch(GDEFSTOR_Write * write, const char * pid,
   return span_set_add(write->store->alloc, &write->touched, pid, pid_len);
 }
 
+/* As touch(), for a change to the record's values or to its published or
+ * deleted state. */
+static GDEFSTOR_Result touch_record(GDEFSTOR_Write * write, const char * pid,
+    size_t pid_len) {
+  GDEFSTOR_Result rc = touch(write, pid, pid_len);
+  return rc != GDEFSTOR_OK
+             ? rc
+             : span_set_add(write->store->alloc, &write->changed, pid, pid_len);
+}
+
 /* The narrowing of field @p id of type @p type this write made, or NULL. */
 static GDEFSTOR_Narrowed * narrowed_find(const GDEFSTOR_Write * write,
     const char * type, size_t type_len, uint32_t id) {
@@ -195,6 +205,7 @@ static void write_changes_release(GDEFSTOR_Write * write) {
   const GDEFSTOR_Allocator * alloc = write->store->alloc;
   size_t i;
   span_set_release(alloc, &write->touched);
+  span_set_release(alloc, &write->changed);
   span_set_release(alloc, &write->gone);
   for (i = 0; i < write->nnarrowed; i++) {
     gcu_allocator_free(alloc, write->narrowed[i].type);
@@ -1135,7 +1146,7 @@ GDEFSTOR_Result gdefstor_entity_set_state(GDEFSTOR_Write * write,
   s.actor = actor_len == 0 ? "" : actor;
   s.actor_len = actor_len;
   s.when_ms = when_ms;
-  rc = touch(write, public_id, public_id_len);
+  rc = touch_record(write, public_id, public_id_len);
   if (rc != GDEFSTOR_OK) {
     ent_release(store->alloc, &e);
     return rc;
@@ -1957,12 +1968,13 @@ static GDEFSTOR_Result map_ids(Save * s, size_t first) {
 }
 
 /*
- * What the declaration requires of each row from @p first to the end: required
- * values and items, at most one item of a single field, and a personal value's
- * subject. A translation row is not checked: required applies to the source
- * language, and, inside a per-language list, to that list's own items.
+ * The shape the declaration holds each row from @p first to the end to: an item
+ * of a multiple scalar has a value, a single field or group at most one item,
+ * and a personal value names its subject. A translation row is not checked.
+ * Required values and items are not a save's rule: check_present() holds them
+ * when a write commits, on published records only.
  */
-static GDEFSTOR_Result check_required(Save * s, size_t first) {
+static GDEFSTOR_Result check_structure(Save * s, size_t first) {
   const GDEFSTOR_Type * t = s->type;
   size_t * idx = NULL;
   size_t * counts = NULL;
@@ -2025,15 +2037,10 @@ static GDEFSTOR_Result check_required(Save * s, size_t first) {
       }
       if (d->type == GDEFSTOR_FIELD_GROUP ||
           (d->flags & GDEFSTOR_FIELD_MULTIPLE) != 0) {
-        if (((d->flags & GDEFSTOR_FIELD_MULTIPLE) == 0 && counts[f] > 1) ||
-            ((d->flags & GDEFSTOR_FIELD_REQUIRED) != 0 && counts[f] == 0)) {
+        if ((d->flags & GDEFSTOR_FIELD_MULTIPLE) == 0 && counts[f] > 1) {
           rc = GDEFSTOR_ERR_INVALID;
         }
         continue;
-      }
-      if ((d->flags & GDEFSTOR_FIELD_REQUIRED) != 0 &&
-          x->cols[d->column].type == 0) {
-        rc = GDEFSTOR_ERR_INVALID;
       }
       if (personal_of(d) && x->cols[d->column].type != 0 &&
           !subject_matches(s, x, x->field, d, &x->cols[d->column])) {
@@ -2900,7 +2907,7 @@ static GDEFSTOR_Result plan_source(Save * s,
     rc = map_ids(s, 0);
   }
   if (rc == GDEFSTOR_OK) {
-    rc = check_required(s, 0);
+    rc = check_structure(s, 0);
   }
   return rc;
 }
@@ -2923,7 +2930,7 @@ static GDEFSTOR_Result plan_translation(Save * s,
   }
   if (rc == GDEFSTOR_OK) {
     drop_subjects(s, first);
-    rc = check_required(s, first);
+    rc = check_structure(s, first);
   }
   if (rc == GDEFSTOR_OK) {
     assign_ids(s);
@@ -3085,7 +3092,7 @@ static GDEFSTOR_Result save_apply(Save * s, GDEFSTOR_Write * write, void * txn,
     a.source_language_len = s->source_len;
   }
   if (s->e->pid_len != 0) {
-    rc = touch(write, s->e->pid, s->e->pid_len);
+    rc = touch_record(write, s->e->pid, s->e->pid_len);
     if (rc != GDEFSTOR_OK) {
       gcu_allocator_free(alloc, text);
       langs_release(&touched);
@@ -3432,7 +3439,7 @@ static GDEFSTOR_Result plan_revert(Save * s, void * txn,
     }
   }
   if (rc == GDEFSTOR_OK) {
-    rc = check_required(s, 0);
+    rc = check_structure(s, 0);
   }
   if (rc == GDEFSTOR_OK) {
     rc = save_finish(s);
@@ -5183,7 +5190,7 @@ GDEFSTOR_Result gdefstor_draft_apply(GDEFSTOR_Write * write,
   return rc;
 }
 
-/* ---- target types: the check before a commit ----------------------------- */
+/* ---- what a commit holds: target types and required values ---------------- */
 
 /* A record id and the type it resolves to, or NULL for an id of nothing. */
 typedef struct Resolved {
@@ -5422,14 +5429,138 @@ static GDEFSTOR_Result check_draft(Check * c, const char * pid,
   return rc;
 }
 
+static int type_requires(const GDEFSTOR_Type * t) {
+  size_t i;
+  for (i = 0; i < t->n; i++) {
+    if ((t->f[i].flags & GDEFSTOR_FIELD_REQUIRED) != 0 &&
+        !t->f[i].eff_retired) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static GDEFSTOR_Result missing(Check * c, const GDEFSTOR_Type * type,
+    const GDEFSTOR_MField * f) {
+  c->violated = 1;
+  if (c->reason != NULL && c->cap > 0) {
+    snprintf(c->reason, c->cap,
+        "field %.*s of %.*s: it is required, and a published record cannot be "
+        "without it",
+        (int)f->path_len, f->path, (int)type->name_len, type->name);
+  }
+  return GDEFSTOR_ERR_INVALID;
+}
+
+/* A translation's row: a language's values for a shared item, never an item of
+ * its own. (A row of a per-language list has a language and is one.) */
+static int translation_row(const GDEFSTOR_Type * type, const Item * it) {
+  return it->lang_len != 0 &&
+         !gdefstor_model_group_localized(type, it->group);
+}
+
+/*
+ * The required values and items of the current rows @p items of a record of
+ * @p type whose source language is @p source: of the source language, and, in
+ * a per-language list, of each list's own items. A translation leaves out what
+ * it likes. No rows at all (no revision yet) is a record with no values.
+ */
+static GDEFSTOR_Result check_present(Check * c, const GDEFSTOR_Type * type,
+    const Items * items, const char * source, size_t source_len) {
+  size_t * by_parent = NULL;
+  size_t * counts = NULL;
+  size_t i;
+  size_t f;
+  GDEFSTOR_Result rc;
+  if (items->n == 0) {
+    for (f = 0; f < type->n; f++) {
+      const GDEFSTOR_MField * d = &type->f[f];
+      if (d->parent == GDEFSTOR_NONE && !d->eff_retired &&
+          (d->flags & GDEFSTOR_FIELD_REQUIRED) != 0) {
+        return missing(c, type, d);
+      }
+    }
+    return GDEFSTOR_OK;
+  }
+  rc = gdefstor_model_sort(c->alloc, items->n, by_parent_id, items->v,
+      &by_parent);
+  if (rc != GDEFSTOR_OK) {
+    return rc;
+  }
+  counts = (size_t *)gdefstor_mem0(c->alloc,
+      (type->n == 0 ? 1 : type->n) * sizeof *counts);
+  if (counts == NULL) {
+    gcu_allocator_free(c->alloc, by_parent);
+    return GDEFSTOR_ERR_OOM;
+  }
+  for (i = 0; rc == GDEFSTOR_OK && i < items->n; i++) {
+    const Item * x = &items->v[i];
+    size_t owner;
+    size_t lo = 0;
+    size_t hi = items->n;
+    if (translation_row(type, x)) {
+      continue;
+    }
+    /* A group's items (and the root) hold fields; a multiple scalar's item is
+     * a value. */
+    owner = x->group == 0 ? GDEFSTOR_NONE : type->group_owner[x->group];
+    if (owner != GDEFSTOR_NONE &&
+        (type->f[owner].type != GDEFSTOR_FIELD_GROUP ||
+            type->f[owner].eff_retired)) {
+      continue;
+    }
+    for (f = 0; f < type->n; f++) {
+      counts[f] = 0;
+    }
+    while (lo < hi) {
+      size_t mid = lo + (hi - lo) / 2;
+      if (items->v[by_parent[mid]].parent < x->item) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    for (; lo < items->n && items->v[by_parent[lo]].parent == x->item; lo++) {
+      const Item * k = &items->v[by_parent[lo]];
+      if (k->group != 0 && !translation_row(type, k) &&
+          (k->lang_len == 0 ||
+              (x->lang_len != 0
+                      ? same_span(k->lang, k->lang_len, x->lang, x->lang_len)
+                      : same_span(k->lang, k->lang_len, source, source_len)))) {
+        counts[type->group_owner[k->group]] += 1;
+      }
+    }
+    for (f = 0; rc == GDEFSTOR_OK && f < type->n; f++) {
+      const GDEFSTOR_MField * d = &type->f[f];
+      if (d->parent != owner || d->eff_retired ||
+          (d->flags & GDEFSTOR_FIELD_REQUIRED) == 0) {
+        continue;
+      }
+      if (d->type == GDEFSTOR_FIELD_GROUP ||
+          (d->flags & GDEFSTOR_FIELD_MULTIPLE) != 0) {
+        if (counts[f] == 0) {
+          rc = missing(c, type, d);
+        }
+      } else if (d->column >= x->nvals || x->vals[d->column].type == 0) {
+        rc = missing(c, type, d);
+      }
+    }
+  }
+  gcu_allocator_free(c->alloc, counts);
+  gcu_allocator_free(c->alloc, by_parent);
+  return rc;
+}
+
 /* The current values and the draft of a record the write touched, unless it
- * leaves the record deleted. */
+ * leaves the record deleted: their targets, and, where the write changed the
+ * values or state of a record it leaves published, its required values. */
 static GDEFSTOR_Result check_record(Check * c, const char * pid,
     size_t pid_len) {
   const GDEFSTOR_Type * type = NULL;
   Items items;
   Ent e;
   size_t i;
+  int required;
   GDEFSTOR_Result rc = find_entity(c->store, c->txn, c->write->tenant,
       c->write->tenant_len, pid, pid_len, &e);
   if (rc == GDEFSTOR_ERR_INVALID) {
@@ -5444,7 +5575,15 @@ static GDEFSTOR_Result check_record(Check * c, const char * pid,
     return GDEFSTOR_OK;
   }
   rc = check_type(c, e.type, e.type_len, &type);
-  if (rc == GDEFSTOR_OK && e.revision != 0 && type_targeted(type)) {
+  if (rc != GDEFSTOR_OK) {
+    ent_release(c->alloc, &e);
+    return rc;
+  }
+  required = e.published && span_set_has(&c->write->changed, pid, pid_len) &&
+             type_requires(type);
+  memset(&items, 0, sizeof items);
+  items.alloc = c->alloc;
+  if (e.revision != 0 && (required || type_targeted(type))) {
     rc = load_items(c->store, c->txn, c->write->tenant, c->write->tenant_len,
         e.row, 0, NULL, 0, 0, &items);
     for (i = 0; rc == GDEFSTOR_OK && i < items.n; i++) {
@@ -5455,7 +5594,9 @@ static GDEFSTOR_Result check_record(Check * c, const char * pid,
         rc = GDEFSTOR_ERR_CORRUPT;
         break;
       }
-      for (col = 0; rc == GDEFSTOR_OK && col < it->nvals; col++) {
+      for (col = 0; type_targeted(type) && rc == GDEFSTOR_OK &&
+                    col < it->nvals;
+           col++) {
         size_t field = type->col_field[type->col_base[it->group] + col];
         const GDEFSTOR_MField * f = &type->f[field];
         if (it->vals[col].type == GDEFSTOR_FIELD_REFERENCE &&
@@ -5466,8 +5607,11 @@ static GDEFSTOR_Result check_record(Check * c, const char * pid,
         }
       }
     }
-    items_release(&items);
   }
+  if (rc == GDEFSTOR_OK && required) {
+    rc = check_present(c, type, &items, e.source, e.source_len);
+  }
+  items_release(&items);
   ent_release(c->alloc, &e);
   /* An entity's draft is of its type, so there is nothing in one to check
    * where the type has no targeted field. */

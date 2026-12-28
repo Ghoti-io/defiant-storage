@@ -99,6 +99,10 @@ struct GDEFSTOR_Write {
    * draft or state the write changed, the reserved ids it removed or
    * retyped, and the fields it narrowed. */
   GDEFSTOR_SpanSet touched;
+  /* Of touched, the ids whose values or published/deleted state changed, a
+   * draft put or delete not being either: the records whose required fields
+   * the check reads. */
+  GDEFSTOR_SpanSet changed;
   GDEFSTOR_SpanSet gone;
   GDEFSTOR_Narrowed * narrowed;
   size_t nnarrowed;

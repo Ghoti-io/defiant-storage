@@ -1374,12 +1374,6 @@ TEST_F(ModelSave, ValuesAreValidated) {
   n.Set("customer", Ref("not an id"));
   refused(n, GDEFSTOR_ERR_INVALID);
   n = good;
-  n.vals.erase("number"); /* required */
-  refused(n, GDEFSTOR_ERR_INVALID);
-  n = good;
-  n.kids["lines"][0].vals.erase("sku"); /* required, one group down */
-  refused(n, GDEFSTOR_ERR_INVALID);
-  n = good;
   n.Set("nosuch", Text("x"));
   refused(n, GDEFSTOR_ERR_INVALID);
   n = good;
@@ -1926,9 +1920,9 @@ TEST_F(ModelDraft, ADraftReservesItsPublicId) {
 
 TEST_F(ModelDraft, ADraftIsValidatedWhenApplied) {
   ASSERT_EQ(GDEFSTOR_OK, Declare(kPo, PurchaseOrder()));
-  Node bad = PoTree("PO-1", 1, "c");
-  bad.vals.erase("number");
-  ASSERT_EQ(GDEFSTOR_OK, Put("n1", 0, Json(bad), kPo));
+  const std::string bad =
+      "{\"format\":\"defiant-tree/1\",\"root\":{\"nope\":1}}";
+  ASSERT_EQ(GDEFSTOR_OK, Put("n1", 0, bad, kPo));
   std::string before = Dump(GDEFSTOR_MODEL_TRUTH);
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, Apply("n1"));
   /* Nothing was created. */
@@ -1937,15 +1931,207 @@ TEST_F(ModelDraft, ADraftIsValidatedWhenApplied) {
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, Put("n2", 0, "{", kPo));
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, Put("n2", 0, "[]", kPo));
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, Put("n2", 0, "{\"root\":{}}", kPo));
-  EXPECT_EQ(GDEFSTOR_ERR_INVALID, Put("n2", 0, Json(bad), "site.none"));
-  /* A draft that became invalid when the type changed is refused at apply. */
-  ASSERT_EQ(GDEFSTOR_OK, Put("n3", 0, Json(PoTree("PO-3", 1, "c")), kPo));
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, Put("n2", 0, bad, "site.none"));
+  /* A draft that became invalid when the type changed is refused at apply to
+   * published content. */
+  ASSERT_EQ(GDEFSTOR_OK, Create(kPo, "n3"));
+  GDEFSTOR_Tree * whole = Build(PoTree("PO-3", 1, "c"));
+  ASSERT_EQ(GDEFSTOR_OK, Save("n3", 0, whole));
+  gdefstor_tree_free(whole);
+  ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
+    return gdefstor_entity_set_state(w, "n3", 2, 1, 0, "u1", 2, 1, nullptr);
+  }));
+  Node draft = Current("n3");
+  draft.Set("total", Decimal(2));
+  ASSERT_EQ(GDEFSTOR_OK, Put("n3", 1, Json(draft)));
   std::vector<Field> stricter = PurchaseOrder();
   stricter.push_back(F("approver", GDEFSTOR_FIELD_REFERENCE,
       GDEFSTOR_FIELD_REQUIRED));
   ASSERT_EQ(GDEFSTOR_OK, Declare(kPo, stricter));
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, Apply("n3"));
   EXPECT_TRUE(HasDraft("n3"));
+}
+
+/* ---- required values: published records only ----------------------------- */
+
+class ModelRequired : public ModelDraft {
+ protected:
+  void SetUp() override {
+    ModelDraft::SetUp();
+    ASSERT_EQ(GDEFSTOR_OK, Declare(kPo, PurchaseOrder()));
+  }
+
+  GDEFSTOR_Result SaveNode(const char * pid, const Node & n) {
+    GDEFSTOR_Tree * t = Build(n);
+    GDEFSTOR_Result rc = Save(pid, Head(pid), t);
+    gdefstor_tree_free(t);
+    return rc;
+  }
+
+  /* A purchase order @p pid with @p n as revision 1. */
+  void Make(const char * pid, const Node & n) {
+    ASSERT_EQ(GDEFSTOR_OK, Create(kPo, pid));
+    ASSERT_EQ(GDEFSTOR_OK, SaveNode(pid, n));
+  }
+
+  GDEFSTOR_Result State(const char * pid, int published, int deleted,
+      std::string * why = nullptr) {
+    GDEFSTOR_Write * w = nullptr;
+    char reason[256] = "";
+    EXPECT_EQ(GDEFSTOR_OK,
+        gdefstor_write_begin(store, kTenant, 2, nullptr, &w));
+    GDEFSTOR_Result rc = gdefstor_entity_set_state(w, pid, std::strlen(pid),
+        published, deleted, "u1", 2, 9000, nullptr);
+    EXPECT_EQ(GDEFSTOR_OK, rc);
+    GDEFSTOR_Result checked = gdefstor_write_check(w, reason, sizeof reason);
+    rc = gdefstor_write_commit(w);
+    EXPECT_EQ(checked, rc);
+    if (why != nullptr) {
+      *why = reason;
+    }
+    return rc;
+  }
+
+  static Node Whole() { return PoTree("PO-1", 1, "c"); }
+
+  static Node NoNumber() {
+    Node n = Whole();
+    n.vals.erase("number");
+    return n;
+  }
+};
+
+TEST_F(ModelRequired, AnUnpublishedRecordIsSavedWithoutThem) {
+  Make("p1", NoNumber());
+  EXPECT_EQ(1u, Head("p1"));
+  Node bare;
+  EXPECT_EQ(GDEFSTOR_OK, SaveNode("p1", bare));
+  EXPECT_EQ(2u, Head("p1"));
+  /* A draft of one applies just the same, and creates one from a
+   * reservation. */
+  ASSERT_EQ(GDEFSTOR_OK, Put("r1", 0, Json(NoNumber()), kPo));
+  EXPECT_EQ(GDEFSTOR_OK, Apply("r1"));
+}
+
+TEST_F(ModelRequired, PublishingNeedsThemAtEveryDepth) {
+  Node line = Whole();
+  line.kids["lines"][1].vals.erase("sku");
+  struct {
+    const char * pid;
+    Node n;
+    const char * field;
+  } cases[] = {{"p1", NoNumber(), "number"}, {"p2", line, "lines.sku"},
+      {"p3", Node(), "number"}};
+  for (auto & c : cases) {
+    Make(c.pid, c.n);
+    std::string before = Dump(GDEFSTOR_MODEL_TRUTH);
+    std::string why;
+    EXPECT_EQ(GDEFSTOR_ERR_INVALID, State(c.pid, 1, 0, &why)) << c.pid;
+    EXPECT_EQ(std::string("field ") + c.field + " of " + kPo +
+            ": it is required, and a published record cannot be without it",
+        why);
+    EXPECT_EQ(before, Dump(GDEFSTOR_MODEL_TRUTH));
+    /* A state that leaves it unpublished or deleted asks nothing. */
+    EXPECT_EQ(GDEFSTOR_OK, State(c.pid, 0, 1));
+    EXPECT_EQ(GDEFSTOR_OK, State(c.pid, 1, 1));
+    EXPECT_EQ(GDEFSTOR_ERR_INVALID, State(c.pid, 1, 0)) << c.pid;
+    EXPECT_EQ(GDEFSTOR_OK, State(c.pid, 0, 0));
+  }
+  ASSERT_EQ(GDEFSTOR_OK, SaveNode("p1", Whole()));
+  EXPECT_EQ(GDEFSTOR_OK, State("p1", 1, 0));
+}
+
+TEST_F(ModelRequired, ARecordWithNoRevisionHasNoValues) {
+  ASSERT_EQ(GDEFSTOR_OK, Create(kPo, "p1"));
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, State("p1", 1, 0));
+  ASSERT_EQ(GDEFSTOR_OK,
+      Declare("site.note", {F("title", GDEFSTOR_FIELD_TEXT)}));
+  ASSERT_EQ(GDEFSTOR_OK, Create("site.note", "n1"));
+  EXPECT_EQ(GDEFSTOR_OK, State("n1", 1, 0));
+}
+
+TEST_F(ModelRequired, RequiredItemsAndASingleGroup) {
+  const unsigned M = GDEFSTOR_FIELD_MULTIPLE;
+  const unsigned R = GDEFSTOR_FIELD_REQUIRED;
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.kit",
+      {F("tags", GDEFSTOR_FIELD_TEXT, M | R),
+          G("home", R, {F("city", GDEFSTOR_FIELD_TEXT)})}));
+  Node tags;
+  tags.Add("tags", One(Text("a")));
+  Node home;
+  home.Add("home").Set("city", Text("x"));
+  Node both = tags;
+  both.Add("home").Set("city", Text("x"));
+  int i = 0;
+  for (const Node * n : {&tags, &home}) {
+    std::string pid = "k" + std::to_string(++i);
+    ASSERT_EQ(GDEFSTOR_OK, Create("site.kit", pid));
+    ASSERT_EQ(GDEFSTOR_OK, SaveNode(pid.c_str(), *n));
+    EXPECT_EQ(GDEFSTOR_ERR_INVALID, State(pid.c_str(), 1, 0)) << pid;
+  }
+  ASSERT_EQ(GDEFSTOR_OK, Create("site.kit", "k3"));
+  ASSERT_EQ(GDEFSTOR_OK, SaveNode("k3", both));
+  EXPECT_EQ(GDEFSTOR_OK, State("k3", 1, 0));
+}
+
+TEST_F(ModelRequired, APublishedRecordIsNeverLeftWithoutThem) {
+  Make("p1", NoNumber());
+  ASSERT_EQ(GDEFSTOR_OK, SaveNode("p1", Whole()));
+  ASSERT_EQ(GDEFSTOR_OK, State("p1", 1, 0));
+  std::string before = Dump(GDEFSTOR_MODEL_TRUTH);
+  /* A save, a revert to the incomplete revision, and a draft applied. */
+  Node cut = Current("p1");
+  cut.vals.erase("number");
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, SaveNode("p1", cut));
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, Revert("p1", 2, 1));
+  ASSERT_EQ(GDEFSTOR_OK, Put("p1", 2, Json(cut)));
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, Apply("p1"));
+  EXPECT_TRUE(HasDraft("p1"));
+  EXPECT_EQ(2u, Head("p1"));
+  EXPECT_EQ(Lines(before, 'I'), Lines(Dump(GDEFSTOR_MODEL_TRUTH), 'I'));
+  /* A deleted one is exempt, and cannot come back published without them. */
+  ASSERT_EQ(GDEFSTOR_OK, State("p1", 1, 1));
+  ASSERT_EQ(GDEFSTOR_OK, SaveNode("p1", cut));
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, State("p1", 1, 0));
+  EXPECT_EQ(GDEFSTOR_OK, State("p1", 0, 0));
+}
+
+TEST_F(ModelRequired, AFieldNewlyRequiredIsAskedAtTheNextChange) {
+  Make("p1", Whole());
+  ASSERT_EQ(GDEFSTOR_OK, State("p1", 1, 0));
+  std::vector<Field> stricter = PurchaseOrder();
+  stricter.push_back(F("approver", GDEFSTOR_FIELD_REFERENCE,
+      GDEFSTOR_FIELD_REQUIRED));
+  ASSERT_EQ(GDEFSTOR_OK, Declare(kPo, stricter));
+  /* Untouched, it stays published, and takes a draft and loses it. */
+  Node changed = Current("p1");
+  changed.Set("total", Decimal(2));
+  EXPECT_EQ(GDEFSTOR_OK, Put("p1", 1, Json(changed)));
+  EXPECT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
+    return gdefstor_draft_delete(w, "p1", 2);
+  }));
+  EXPECT_EQ(GDEFSTOR_OK, State("p1", 1, 0)); /* no change: nothing asked */
+  /* A store may hold such a record, so an import takes it. */
+  GDEFSTOR_Store * copy = nullptr;
+  ASSERT_EQ(GDEFSTOR_OK, ModelOpen(&copy, nullptr));
+  std::string why;
+  EXPECT_EQ(GDEFSTOR_OK, snapshot_fixture::Import(copy, kTenant,
+      snapshot_fixture::Export(store, kTenant), &why)) << why;
+  EXPECT_EQ(snapshot_fixture::Dump(store, kTenant, GDEFSTOR_MODEL_TRUTH),
+      snapshot_fixture::Dump(copy, kTenant, GDEFSTOR_MODEL_TRUTH));
+  ModelClose(copy);
+  /* Its next change is refused without the value; unpublishing is not. */
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, SaveNode("p1", changed));
+  Node with = changed;
+  with.Set("approver", Ref("a1"));
+  EXPECT_EQ(GDEFSTOR_OK, SaveNode("p1", with));
+  ASSERT_EQ(GDEFSTOR_OK, Declare(kPo, [&] {
+    std::vector<Field> f = stricter;
+    f.push_back(F("seal", GDEFSTOR_FIELD_TEXT, GDEFSTOR_FIELD_REQUIRED));
+    return f;
+  }()));
+  EXPECT_EQ(GDEFSTOR_OK, State("p1", 0, 0));
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, State("p1", 1, 0));
 }
 
 /* ---- queries ------------------------------------------------------------- */
@@ -3878,7 +4064,7 @@ TEST_F(ModelWrite, AbortLeavesNothing) {
   /* A refused call leaves its write usable. */
   ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * x) {
     Node bad = Current("po1");
-    bad.vals.erase("number");
+    bad.Set("nosuch", Text("x"));
     GDEFSTOR_Tree * b = Build(bad);
     GDEFSTOR_Result rc = gdefstor_entity_save(x, "po1", 3, 1, &m, kLang, kLangLen, b, nullptr);
     gdefstor_tree_free(b);

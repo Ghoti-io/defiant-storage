@@ -1366,9 +1366,51 @@ TEST_F(ModelShared, OnlyTheSourceMustHaveARequiredTranslatableField) {
   Node none;
   Node en;
   en.Set("title", Text("t"));
-  EXPECT_EQ(GDEFSTOR_ERR_INVALID, SaveLangs("n1", 0, {{"en", &none}}));
-  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("n1", 0, {{"en", &en}}));
-  EXPECT_EQ(GDEFSTOR_OK, SaveLangs("n1", 1, {{"fr", &none}}));
+  auto publish = [&] {
+    return InWrite([&](GDEFSTOR_Write * w) {
+      return gdefstor_entity_set_state(w, "n1", 2, 1, 0, "u1", 2, 1, nullptr);
+    });
+  };
+  /* The source alone must have it, and only once the record is published. */
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("n1", 0, {{"en", &none}}));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("n1", 1, {{"fr", &en}}));
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, publish());
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("n1", 2, {{"en", &en}}));
+  ASSERT_EQ(GDEFSTOR_OK, publish());
+  EXPECT_EQ(GDEFSTOR_OK, SaveLangs("n1", 3, {{"fr", &none}}));
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, SaveLangs("n1", 4, {{"en", &none}}));
+}
+
+/* A per-language list's items are held to their own requirements, in every
+ * language; the list itself is required of the source's alone. */
+TEST_F(ModelShared, APerLanguageListHoldsItsOwnItems) {
+  const unsigned M = GDEFSTOR_FIELD_MULTIPLE;
+  const unsigned P = GDEFSTOR_FIELD_PER_LANGUAGE;
+  const unsigned R = GDEFSTOR_FIELD_REQUIRED;
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.pl",
+      {F("tags", GDEFSTOR_FIELD_TEXT, M | P | R),
+          G("words", M | P, {F("w", GDEFSTOR_FIELD_TEXT, R),
+              F("x", GDEFSTOR_FIELD_TEXT)})}));
+  ASSERT_EQ(GDEFSTOR_OK, Create("site.pl", "p1"));
+  auto publish = [&](int on) {
+    return InWrite([&](GDEFSTOR_Write * w) {
+      return gdefstor_entity_set_state(w, "p1", 2, on, 0, "u1", 2, 1, nullptr);
+    });
+  };
+  Node bare;
+  Node tagged;
+  tagged.Add("tags", One(Text("a")));
+  Node holed = tagged;
+  holed.Add("words").Set("x", Text("x"));
+  /* The source's list is missing; another language has one. */
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("p1", 0, {{"en", &bare}, {"fr", &tagged}}));
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, publish(1));
+  /* An item of another language's list is held. */
+  ASSERT_EQ(GDEFSTOR_OK,
+      SaveLangs("p1", 1, {{"en", &tagged}, {"fr", &holed}}));
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, publish(1));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("p1", 2, {{"fr", &bare}}));
+  EXPECT_EQ(GDEFSTOR_OK, publish(1));
 }
 
 /* Turning translatable on converts nothing: what was there is the source's. */
