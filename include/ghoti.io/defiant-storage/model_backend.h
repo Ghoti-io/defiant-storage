@@ -31,8 +31,8 @@
  * answers queries. The rows map one to one onto AD-14's tables, so a SQL
  * backend writes ordinary rows (`T`, `T_state`, `T_revision`, one table per
  * group, their current tables) and needs nothing an index cannot serve; none
- * of these calls needs a scan of more than one entity, except `rebuild` and
- * `dump`.
+ * of these calls needs a scan of more than one entity, except `rebuild`,
+ * `dump`, `reference_values` and `draft_list`.
  *
  * Rules every backend keeps, which the conformance suite checks:
  *
@@ -255,6 +255,20 @@ typedef struct GDEFSTOR_ModelDraft {
   size_t schema_len;      ///< Its length.
 } GDEFSTOR_ModelDraft;
 
+/** A current value of a reference field, from `reference_values`. Strings are
+ * borrowed for the call. */
+typedef struct GDEFSTOR_ModelReference {
+  const char * public_id;   ///< The entity holding it.
+  size_t public_id_len;     ///< Its length.
+  int deleted;              ///< That entity's newest state is deleted.
+  const char * value;       ///< The id the field holds.
+  size_t value_len;         ///< Its length.
+} GDEFSTOR_ModelReference;
+
+/** Where `reference_values` hands its values, in no particular order. */
+typedef GDEFSTOR_Result (*GDEFSTOR_ModelReferenceFn)(void * ctx,
+    const GDEFSTOR_ModelReference * r);
+
 /**
  * Where a backend hands rows to the port. Each read names the members it
  * calls; a member that read does not use may be NULL. A member's error stops
@@ -427,6 +441,27 @@ typedef struct GDEFSTOR_ModelBackend {
   /** Delete a draft; ::GDEFSTOR_ERR_INVALID when none. */
   GDEFSTOR_Result (*draft_delete)(void * ctx, void * txn,
       const char * public_id, size_t public_id_len);
+  /* The three below let the port check a write against what is stored, inside
+   * the transaction that writes it: with the open @p txn each sees that
+   * transaction's own writes, and on an engine that detects conflicts what
+   * they read takes part in the detection. */
+  /** Visit (`type`) every declared type of the tenant, with its declaration
+   * text. */
+  GDEFSTOR_Result (*type_list)(void * ctx, void * txn, const char * tenant,
+      size_t tenant_len, const GDEFSTOR_ModelVisitor * visitor);
+  /** Visit (@p fn) every current value of the reference field @p field (an
+   * index for gdefstor_type_field()) of @p type, retired or not: of every
+   * entity of the type, deleted or not, in every language and group item. A
+   * field with no value hands nothing, and so does a type never declared.
+   * ::GDEFSTOR_ERR_INVALID for a field that is not a reference, or is
+   * personal. */
+  GDEFSTOR_Result (*reference_values)(void * ctx, void * txn,
+      const char * tenant, size_t tenant_len, const GDEFSTOR_Type * type,
+      size_t field, GDEFSTOR_ModelReferenceFn fn, void * fn_ctx);
+  /** Visit (`draft`) every draft of the type named @p type. */
+  GDEFSTOR_Result (*draft_list)(void * ctx, void * txn, const char * tenant,
+      size_t tenant_len, const char * type, size_t type_len,
+      const GDEFSTOR_ModelVisitor * visitor);
   /** Answer a checked query over the last commit, exactly as
    * gdefstor_model_scan() would. */
   GDEFSTOR_Result (*query)(void * ctx, const char * tenant, size_t tenant_len,

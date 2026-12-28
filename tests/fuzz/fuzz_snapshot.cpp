@@ -126,6 +126,27 @@ static GDEFSTOR_Result nb_draft_delete(void * ctx, void * txn,
   return GDEFSTOR_ERR_INVALID;
 }
 
+static GDEFSTOR_Result nb_type_list(void * ctx, void * txn, const char * t,
+    size_t tl, const GDEFSTOR_ModelVisitor * v) {
+  (void)ctx, (void)txn, (void)t, (void)tl, (void)v;
+  return GDEFSTOR_OK;
+}
+
+static GDEFSTOR_Result nb_reference_values(void * ctx, void * txn,
+    const char * t, size_t tl, const GDEFSTOR_Type * type, size_t field,
+    GDEFSTOR_ModelReferenceFn fn, void * fn_ctx) {
+  (void)ctx, (void)txn, (void)t, (void)tl, (void)type, (void)field;
+  (void)fn, (void)fn_ctx;
+  return GDEFSTOR_OK;
+}
+
+static GDEFSTOR_Result nb_draft_list(void * ctx, void * txn, const char * t,
+    size_t tl, const char * type, size_t type_len,
+    const GDEFSTOR_ModelVisitor * v) {
+  (void)ctx, (void)txn, (void)t, (void)tl, (void)type, (void)type_len, (void)v;
+  return GDEFSTOR_OK;
+}
+
 static GDEFSTOR_Result nb_query(void * ctx, const char * t, size_t tl,
     const GDEFSTOR_ModelPlan * plan, GDEFSTOR_ModelHits * out) {
   (void)ctx, (void)t, (void)tl, (void)plan, (void)out;
@@ -188,6 +209,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size) {
   b.draft_put = nb_draft_put;
   b.draft_get = nb_draft_get;
   b.draft_delete = nb_draft_delete;
+  b.type_list = nb_type_list;
+  b.reference_values = nb_reference_values;
+  b.draft_list = nb_draft_list;
   b.query = nb_query;
   b.rebuild = nb_rebuild;
   b.dump = nb_dump;

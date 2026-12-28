@@ -652,6 +652,84 @@ static GDEFSTOR_Result s_draft_delete(void * ctx, void * txn,
                                                        : GDEFSTOR_ERR_INVALID;
 }
 
+static GDEFSTOR_Result s_type_list(void * ctx, void * txn, const char * t,
+    size_t tl, const GDEFSTOR_ModelVisitor * v) {
+  Tenant * ten = view(static_cast<Scratch *>(ctx), txn, t, tl);
+  if (ten == nullptr) {
+    return GDEFSTOR_OK;
+  }
+  for (const auto & kv : ten->types) {
+    GDEFSTOR_Result rc = v->type(v->ctx, kv.first.data(), kv.first.size(),
+        reinterpret_cast<const uint8_t *>(kv.second.data()), kv.second.size());
+    if (rc != GDEFSTOR_OK) {
+      return rc;
+    }
+  }
+  return GDEFSTOR_OK;
+}
+
+static GDEFSTOR_Result s_reference_values(void * ctx, void * txn,
+    const char * t, size_t tl, const GDEFSTOR_Type * type, size_t field,
+    GDEFSTOR_ModelReferenceFn fn, void * fn_ctx) {
+  Tenant * ten = view(static_cast<Scratch *>(ctx), txn, t, tl);
+  GDEFSTOR_FieldInfo f;
+  const char * name = nullptr;
+  size_t name_len = 0;
+  std::memset(&f, 0, sizeof f);
+  f.size = sizeof f;
+  if (gdefstor_type_name(type, &name, &name_len) != GDEFSTOR_OK ||
+      gdefstor_type_field(type, field, &f) != GDEFSTOR_OK ||
+      f.type != GDEFSTOR_FIELD_REFERENCE ||
+      (f.flags & GDEFSTOR_FIELD_PERSONAL) != 0) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  uint32_t group =
+      (f.flags & GDEFSTOR_FIELD_MULTIPLE) != 0 ? f.group : f.in_group;
+  for (size_t i = 0; ten != nullptr && i < ten->ents.size(); i++) {
+    const Ent & e = ten->ents[i];
+    if (e.type != std::string(name, name_len)) {
+      continue;
+    }
+    for (const Ver & x : e.current) {
+      if (x.group != group || f.column >= x.vals.size() ||
+          x.vals[f.column].type != GDEFSTOR_FIELD_REFERENCE) {
+        continue;
+      }
+      GDEFSTOR_ModelReference r;
+      r.public_id = e.pid.data();
+      r.public_id_len = e.pid.size();
+      r.deleted = e.deleted;
+      r.value = x.vals[f.column].bytes.data();
+      r.value_len = x.vals[f.column].bytes.size();
+      GDEFSTOR_Result rc = fn(fn_ctx, &r);
+      if (rc != GDEFSTOR_OK) {
+        return rc;
+      }
+    }
+  }
+  return GDEFSTOR_OK;
+}
+
+static GDEFSTOR_Result s_draft_list(void * ctx, void * txn, const char * t,
+    size_t tl, const char * type, size_t type_len,
+    const GDEFSTOR_ModelVisitor * v) {
+  Tenant * ten = view(static_cast<Scratch *>(ctx), txn, t, tl);
+  if (ten == nullptr) {
+    return GDEFSTOR_OK;
+  }
+  for (const auto & kv : ten->drafts) {
+    if (kv.second.type != std::string(type, type_len)) {
+      continue;
+    }
+    GDEFSTOR_Result rc = s_draft_get(ctx, txn, t, tl, kv.first.data(),
+        kv.first.size(), v);
+    if (rc != GDEFSTOR_OK) {
+      return rc;
+    }
+  }
+  return GDEFSTOR_OK;
+}
+
 struct ScanCtx {
   Tenant * tenant;
 };
@@ -1265,6 +1343,9 @@ static void ScratchBackend(const GDEFSTOR_Allocator * alloc,
   mb.draft_put = s_draft_put;
   mb.draft_get = s_draft_get;
   mb.draft_delete = s_draft_delete;
+  mb.type_list = s_type_list;
+  mb.reference_values = s_reference_values;
+  mb.draft_list = s_draft_list;
   mb.query = s_query;
   mb.rebuild = s_rebuild;
   mb.dump = s_dump;
@@ -1291,10 +1372,15 @@ static void ScratchBackend(const GDEFSTOR_Allocator * alloc,
   mb.blind_put = s_blind_put;
 }
 
+void (*ModelBackendHook)(GDEFSTOR_ModelBackend *) = nullptr;
+
 GDEFSTOR_Result ModelOpen(GDEFSTOR_Store ** out,
     const GDEFSTOR_Allocator * alloc) {
   GDEFSTOR_ModelBackend mb;
   ScratchBackend(alloc, &mb);
+  if (ModelBackendHook != nullptr) {
+    ModelBackendHook(&mb);
+  }
   GDEFSTOR_Result rc = gdefstor_store_open(&mb, alloc, nullptr, out);
   if (rc != GDEFSTOR_OK) {
     mb.destroy(mb.ctx);

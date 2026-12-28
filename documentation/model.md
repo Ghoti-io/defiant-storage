@@ -621,7 +621,10 @@ failure calls each open a write of their own.
 `model_backend.h` is the interface: transactions, the catalog, entity rows,
 states, one `apply` per revision (closes, inserts, the revision row and the
 counters, all or nothing), reads of history and of items as of a revision or
-current, drafts, `query`, `rebuild` and `dump`. The rules a backend keeps are
+current, drafts, `query`, `rebuild` and `dump`, and the three reads a write is
+checked with (`type_list`, `reference_values` and `draft_list`), which take the
+writing transaction so that they see its writes and, on an engine that detects
+conflicts, take part in the detection. The rules a backend keeps are
 in that header: truth is append-only and `valid_to` is set once; current
 tables are derived and rebuild to the same; a read with no transaction sees
 the last commit. `query` must answer exactly as `gdefstor_model_scan()`, the

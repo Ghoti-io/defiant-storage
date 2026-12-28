@@ -5427,6 +5427,7 @@ TEST_F(ModelSweep, RandomHistoriesMatchAnIndependentModel) {
 /* Records, counters and the outbox (story S6a), in this namespace. */
 #include "system.inc"
 #include "language.inc"
+#include "backend.inc"
 #include "snapshot.inc"
 #include "sizes.inc"
 
