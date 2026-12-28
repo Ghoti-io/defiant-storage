@@ -484,3 +484,223 @@ TEST_F(ModelTargets, ASnapshotWithAValueOutsideItsListIsNotImported) {
       << why;
   ModelClose(copy);
 }
+
+TEST_F(ModelTargets, ADeletedRecordsDraftDoesNotHoldANarrowing) {
+  Post("p1", Related("p1"));
+  ASSERT_EQ(GDEFSTOR_OK, Draft(nullptr, "p1", 1, "\"related\":\"g1\""));
+  ASSERT_EQ(GDEFSTOR_OK, State("p1", 0, 1));
+  EXPECT_EQ(GDEFSTOR_OK, Redeclare(PostType({kPost})));
+  EXPECT_EQ(TargetList{kPost}, TargetsOf("related"));
+}
+
+/* A snapshot import exempts what a commit does: a deleted record and its
+ * draft, holding a type since dropped; and it takes a reservation's id. */
+TEST_F(ModelTargets, ASnapshotKeepsWhatACommitAllows) {
+  Post("p1", Related("g1"));
+  ASSERT_EQ(GDEFSTOR_OK, Draft(nullptr, "p1", 1, "\"related\":\"g1\""));
+  ASSERT_EQ(GDEFSTOR_OK, State("p1", 0, 1));
+  ASSERT_EQ(GDEFSTOR_OK,
+      Draft(kPost, "res", 0, "\"title\":\"x\""));
+  Post("p2", Related("res"));
+  ASSERT_EQ(GDEFSTOR_OK, Redeclare(PostType({kPost})));
+  GDEFSTOR_Store * copy = nullptr;
+  ASSERT_EQ(GDEFSTOR_OK, ModelOpen(&copy, nullptr));
+  std::string why;
+  EXPECT_EQ(GDEFSTOR_OK, snapshot_fixture::Import(copy, kTenant,
+      snapshot_fixture::Export(store, kTenant), &why)) << why;
+  EXPECT_EQ(snapshot_fixture::Dump(store, kTenant, GDEFSTOR_MODEL_TRUTH),
+      snapshot_fixture::Dump(copy, kTenant, GDEFSTOR_MODEL_TRUTH));
+  ModelClose(copy);
+}
+
+/* Replace @p from, in whichever members hold it, and import into an empty
+ * store: the result, with nothing written when it is refused. */
+inline GDEFSTOR_Result ImportTampered(const std::string & zip,
+    const std::string & from, const std::string & to, std::string * why) {
+  auto members = ZipMembers(zip);
+  bool changed = false;
+  for (auto & m : members) {
+    size_t at = m.second.find(from);
+    if (at != std::string::npos) {
+      m.second.replace(at, from.size(), to);
+      changed = true;
+    }
+  }
+  EXPECT_TRUE(changed) << from;
+  GDEFSTOR_Store * copy = nullptr;
+  EXPECT_EQ(GDEFSTOR_OK, ModelOpen(&copy, nullptr));
+  GDEFSTOR_Result rc =
+      snapshot_fixture::Import(copy, kTenant, ZipOf(members), why);
+  if (rc != GDEFSTOR_OK) {
+    EXPECT_EQ("", snapshot_fixture::Dump(copy, kTenant, GDEFSTOR_MODEL_TRUTH));
+  }
+  ModelClose(copy);
+  return rc;
+}
+
+TEST_F(ModelTargets, ASnapshotWithOnlyADraftValueOutsideItsListIsNotImported) {
+  Post("p1", Related("p1"));
+  ASSERT_EQ(GDEFSTOR_OK, Draft(nullptr, "p1", 1, "\"related\":\"g1\""));
+  std::string why;
+  EXPECT_EQ(GDEFSTOR_ERR_CORRUPT, ImportTampered(
+      snapshot_fixture::Export(store, kTenant),
+      "\"targets\":[\"site.page\",\"site.post\"]",
+      "\"targets\":[\"site.post\"]", &why));
+  EXPECT_NE(std::string::npos, why.find("related")) << why;
+}
+
+/* A stored list is held to the shape the declaration wrote it in. Every value
+ * here fits each list, so only the list itself can be what is refused. */
+TEST_F(ModelTargets, ACorruptStoredTargetListIsNotRead) {
+  Field secret = F("secret", GDEFSTOR_FIELD_TEXT, GDEFSTOR_FIELD_PERSONAL);
+  secret.subject = "who";
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.case",
+      {F("who", GDEFSTOR_FIELD_REFERENCE), secret}));
+  Post("p1", Related("g1"));
+  const std::string zip = snapshot_fixture::Export(store, kTenant);
+  const std::string list = "\"targets\":[\"site.page\",\"site.post\"]";
+  std::string nine = "\"targets\":[\"site.page\",\"site.post\"";
+  for (int i = 0; i < 7; i++) {
+    nine += ",\"site.t" + std::to_string(i) + "\"";
+  }
+  nine += "]";
+  const std::string bad[] = {
+      "\"targets\":[\"site.post\",\"site.page\"]",
+      "\"targets\":[\"site.page\",\"site.page\",\"site.post\"]",
+      nine,
+  };
+  std::string why;
+  for (const std::string & to : bad) {
+    EXPECT_EQ(GDEFSTOR_ERR_CORRUPT, ImportTampered(zip, list, to, &why)) << to;
+  }
+  /* On a field that is not a reference, and on a subject field. */
+  for (const char * name : {"\"name\":\"title\"", "\"name\":\"who\""}) {
+    EXPECT_EQ(GDEFSTOR_ERR_CORRUPT, ImportTampered(zip, name,
+        std::string(name) + ",\"targets\":[\"site.page\"]", &why)) << name;
+  }
+  /* The control: the same rewrite of a list that stays well formed. */
+  EXPECT_EQ(GDEFSTOR_OK, ImportTampered(zip, list,
+      "\"targets\":[\"site.page\",\"site.post\",\"site.tag\"]", &why))
+      << why;
+}
+
+/* ---- a failure inside the commit's check ---------------------------------- */
+
+/* Every allocation the commit of a violating write makes, failed in turn:
+ * the commit never succeeds and nothing is written. */
+TEST_F(ModelTargets, AnAllocationFailureInTheCheckCommitsNothing) {
+  OomRun run;
+  GDEFSTOR_Store * s = nullptr;
+  ASSERT_EQ(GDEFSTOR_OK, ModelOpen(&s, run.port()));
+  GDEFSTOR_Store * mine = store;
+  store = s;
+  ASSERT_EQ(GDEFSTOR_OK, Declare(kPageType, {F("title", GDEFSTOR_FIELD_TEXT)}));
+  ASSERT_EQ(GDEFSTOR_OK, Declare(kTagType, {F("title", GDEFSTOR_FIELD_TEXT)}));
+  ASSERT_EQ(GDEFSTOR_OK, Declare(kPost, PostType()));
+  ASSERT_EQ(GDEFSTOR_OK, Create(kPageType, "g1"));
+  Post("p1", Related("g1"));
+  ASSERT_EQ(GDEFSTOR_OK, Draft(nullptr, "p1", 1, "\"related\":\"g1\""));
+  ASSERT_EQ(GDEFSTOR_OK, Draft(kPageType, "res", 0, "\"title\":\"x\""));
+  Post("p2", Related("res"));
+  const std::string before =
+      snapshot_fixture::Dump(s, kTenant, GDEFSTOR_MODEL_TRUTH);
+  SpecHolder narrow(kPost, PostType({kPost}));
+  /* A narrowing, and a reservation that goes while it is held. */
+  for (int which = 0; which < 2; which++) {
+    long i = 1;
+    for (; i < 5000; i++) {
+      GDEFSTOR_Write * w = nullptr;
+      ASSERT_EQ(GDEFSTOR_OK,
+          gdefstor_write_begin(s, kTenant, 2, nullptr, &w));
+      ASSERT_EQ(GDEFSTOR_OK, which == 0
+          ? gdefstor_type_declare(w, &narrow.spec)
+          : gdefstor_draft_delete(w, "res", 3));
+      run.count.fail_at = run.count.calls + i;
+      GDEFSTOR_Result rc = gdefstor_write_commit(w);
+      const bool reached = run.count.calls >= run.count.fail_at;
+      run.count.fail_at = 0;
+      ASSERT_TRUE(rc == GDEFSTOR_ERR_OOM || rc == GDEFSTOR_ERR_INVALID)
+          << which << ", allocation " << i << ": "
+          << gdefstor_result_string(rc);
+      ASSERT_EQ(before,
+          snapshot_fixture::Dump(s, kTenant, GDEFSTOR_MODEL_TRUTH))
+          << which << ", allocation " << i;
+      if (!reached) {
+        EXPECT_EQ(GDEFSTOR_ERR_INVALID, rc);
+        break;
+      }
+    }
+    EXPECT_GT(i, 5) << which;
+    EXPECT_LT(i, 5000) << which;
+  }
+  store = mine;
+  ModelClose(s);
+}
+
+/* The reads the check makes, each made to fail. */
+static GDEFSTOR_ModelBackend g_check_real;
+static int g_check_fail = 0; /* 1 reference_values, 2 draft_list, 3 type_list */
+
+inline GDEFSTOR_Result FailingReferences(void * ctx, void * txn,
+    const char * tenant, size_t tenant_len, const GDEFSTOR_Type * type,
+    size_t field, GDEFSTOR_Result (*visit)(void *,
+        const GDEFSTOR_ModelReference *), void * visit_ctx) {
+  return g_check_fail == 1 ? GDEFSTOR_ERR_IO
+      : g_check_real.reference_values(ctx, txn, tenant, tenant_len, type,
+            field, visit, visit_ctx);
+}
+
+inline GDEFSTOR_Result FailingDrafts(void * ctx, void * txn,
+    const char * tenant, size_t tenant_len, const char * type,
+    size_t type_len, const GDEFSTOR_ModelVisitor * visitor) {
+  return g_check_fail == 2 ? GDEFSTOR_ERR_IO
+      : g_check_real.draft_list(ctx, txn, tenant, tenant_len, type, type_len,
+            visitor);
+}
+
+inline GDEFSTOR_Result FailingTypes(void * ctx, void * txn,
+    const char * tenant, size_t tenant_len,
+    const GDEFSTOR_ModelVisitor * visitor) {
+  return g_check_fail == 3 ? GDEFSTOR_ERR_IO
+      : g_check_real.type_list(ctx, txn, tenant, tenant_len, visitor);
+}
+
+static void FailCheckReads(GDEFSTOR_ModelBackend * mb) {
+  g_check_real = *mb;
+  mb->reference_values = FailingReferences;
+  mb->draft_list = FailingDrafts;
+  mb->type_list = FailingTypes;
+}
+
+class ModelTargetsFailing : public ModelTargets {
+ protected:
+  void SetUp() override {
+    g_check_fail = 0;
+    ::ModelBackendHook = FailCheckReads;
+    ModelTargets::SetUp();
+    ::ModelBackendHook = nullptr;
+  }
+};
+
+TEST_F(ModelTargetsFailing, AReadThatFailsInTheCheckCommitsNothing) {
+  /* The narrowing is broken by a draft alone, so that both of its reads are
+   * made: the current values fit. */
+  Post("p1", Related("p1"));
+  ASSERT_EQ(GDEFSTOR_OK, Draft(nullptr, "p1", 1, "\"related\":\"g1\""));
+  ASSERT_EQ(GDEFSTOR_OK, Draft(kPost, "res", 0, "\"title\":\"x\""));
+  Post("p2", Related("res"));
+  const std::string before = Dump(GDEFSTOR_MODEL_TRUTH);
+  SpecHolder narrow(kPost, PostType({kPost}));
+  for (int fail = 1; fail <= 3; fail++) {
+    GDEFSTOR_Write * w = nullptr;
+    ASSERT_EQ(GDEFSTOR_OK,
+        gdefstor_write_begin(store, kTenant, 2, nullptr, &w));
+    ASSERT_EQ(GDEFSTOR_OK, fail == 3
+        ? gdefstor_draft_delete(w, "res", 3)
+        : gdefstor_type_declare(w, &narrow.spec));
+    g_check_fail = fail;
+    EXPECT_EQ(GDEFSTOR_ERR_IO, gdefstor_write_commit(w)) << fail;
+    g_check_fail = 0;
+    EXPECT_EQ(before, Dump(GDEFSTOR_MODEL_TRUTH)) << fail;
+  }
+}
