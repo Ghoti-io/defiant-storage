@@ -1250,6 +1250,101 @@ GDEFSTOR_Result gdefstor_model_draft_unpack(const GDEFSTOR_Allocator * alloc,
   return GDEFSTOR_OK;
 }
 
+/* One item's object, in the group @p group (GDEFSTOR_NONE: the root). What
+ * does not have the declaration's shape is passed over. */
+typedef struct Refs {
+  const GDEFSTOR_Type * type;
+  GDEFSTOR_DraftRefFn fn;
+  void * ctx;
+} Refs;
+
+static GDEFSTOR_Result refs_item(const Refs * r, const GTEXT_JSON_Value * obj,
+    size_t group);
+
+static GDEFSTOR_Result refs_value(const Refs * r, size_t field,
+    const GTEXT_JSON_Value * j) {
+  const GDEFSTOR_MField * f = &r->type->f[field];
+  const char * s;
+  size_t len;
+  if (f->type == GDEFSTOR_FIELD_GROUP) {
+    return refs_item(r, j, field);
+  }
+  if (!gdefstor_model_targeted(f)) {
+    return GDEFSTOR_OK;
+  }
+  if (gtext_json_typeof(j) == GTEXT_JSON_OBJECT) {
+    j = gtext_json_object_get(j, "@v", 2);
+  }
+  if (j == NULL || gtext_json_typeof(j) != GTEXT_JSON_STRING ||
+      gtext_json_get_string(j, &s, &len) != GTEXT_JSON_OK) {
+    return GDEFSTOR_OK;
+  }
+  return r->fn(r->ctx, field, s, len);
+}
+
+static GDEFSTOR_Result refs_item(const Refs * r, const GTEXT_JSON_Value * obj,
+    size_t group) {
+  GDEFSTOR_Result rc = GDEFSTOR_OK;
+  size_t i;
+  if (obj == NULL || gtext_json_typeof(obj) != GTEXT_JSON_OBJECT) {
+    return GDEFSTOR_OK;
+  }
+  for (i = 0; rc == GDEFSTOR_OK && i < gtext_json_object_size(obj); i++) {
+    size_t key_len;
+    const char * key = gtext_json_object_key(obj, i, &key_len);
+    const GTEXT_JSON_Value * j = gtext_json_object_value(obj, i);
+    size_t field = gdefstor_model_type_child(r->type, group, key, key_len);
+    size_t k;
+    if (field == GDEFSTOR_NONE || r->type->f[field].eff_retired) {
+      continue;
+    }
+    if (gtext_json_typeof(j) != GTEXT_JSON_ARRAY) {
+      rc = refs_value(r, field, j);
+      continue;
+    }
+    for (k = 0; rc == GDEFSTOR_OK && k < gtext_json_array_size(j); k++) {
+      rc = refs_value(r, field, gtext_json_array_get(j, k));
+    }
+  }
+  return rc;
+}
+
+GDEFSTOR_Result gdefstor_model_draft_refs(const GDEFSTOR_Allocator * alloc,
+    const GDEFSTOR_Type * type, const uint8_t * json, size_t len,
+    GDEFSTOR_DraftRefFn fn, void * ctx) {
+  GDEFSTOR_DraftPart * parts = NULL;
+  size_t n = 0;
+  size_t i;
+  Refs r;
+  GDEFSTOR_Result rc =
+      gdefstor_model_draft_unpack(alloc, json, len, &parts, &n);
+  r.type = type;
+  r.fn = fn;
+  r.ctx = ctx;
+  for (i = 0; rc == GDEFSTOR_OK && i < n; i++) {
+    GTEXT_JSON_Parse_Options opt;
+    GTEXT_JSON_Error err;
+    GTEXT_JSON_Value * root;
+    memset(&err, 0, sizeof err);
+    opt = gtext_json_parse_options_default();
+    opt.max_depth = 2 * (GDEFSTOR_MODEL_MAX_DEPTH + 2) + 4;
+    opt.dupkeys = GTEXT_JSON_DUPKEY_ERROR;
+    opt.allocator = (const GTEXT_Allocator *)alloc;
+    root = gtext_json_parse((const char *)json + parts[i].off, parts[i].len,
+        &opt, &err);
+    if (root == NULL) {
+      rc = json_status(err.code);
+    } else if (gtext_json_typeof(root) == GTEXT_JSON_OBJECT) {
+      rc = refs_item(&r, gtext_json_object_get(root, "root", 4),
+          GDEFSTOR_NONE);
+    }
+    gtext_json_error_free(&err);
+    gtext_json_free(root);
+  }
+  gcu_allocator_free(alloc, parts);
+  return rc;
+}
+
 GDEFSTOR_Result gdefstor_tree_from_json(const GDEFSTOR_Type * type,
     const uint8_t * json, size_t len, const GDEFSTOR_Allocator * allocator,
     GDEFSTOR_Tree ** out_tree) {

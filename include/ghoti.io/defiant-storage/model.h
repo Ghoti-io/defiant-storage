@@ -39,6 +39,9 @@
  * full allocator) marks the write broken, and its commit aborts and returns
  * that error. Reads take the store and the tenant and see the last commit.
  *
+ * A reference field may declare target types (GDEFSTOR_FieldSpec::targets).
+ * A commit checks the values of such fields (gdefstor_write_check()).
+ *
  * Identifiers: a public id, a creator, an actor and a subject are 1 to
  * GDEFSTOR_Limits::max_public_id_bytes bytes of `[0-9A-Za-z_-]` (an actor or a
  * creator may also be empty: the system). Nothing here generates a public id
@@ -95,6 +98,8 @@ extern "C" {
  * the key 1, 2, 3 ... as a new item version, in the same revision.
  */
 #define GDEFSTOR_MODEL_ORDER_EPSILON (1.0 / 1048576.0)
+/** Target types one reference field declares, at most. */
+#define GDEFSTOR_FIELD_MAX_TARGETS 8
 /** Bytes of a language tag: `[A-Za-z0-9-]`, at least one. */
 #define GDEFSTOR_MODEL_MAX_LANGUAGE_BYTES 35
 /**
@@ -177,6 +182,15 @@ typedef struct GDEFSTOR_FieldSpec {
   size_t subject_len;       ///< Length of @ref subject.
   const struct GDEFSTOR_FieldSpec * children; ///< GROUP: its fields, at least one.
   size_t child_count;       ///< How many.
+  /** REFERENCE, not personal and named by no field as its subject: the type
+   * names its values may point to, each once, or none (@ref target_count 0:
+   * the value is an opaque id and is not checked). The types need not be
+   * declared. See gdefstor_write_check() for what a commit checks. */
+  const char * const * targets;
+  const size_t * target_lens; ///< The length of each of @ref targets.
+  /** 0 to ::GDEFSTOR_FIELD_MAX_TARGETS. When 0 the two pointers are not
+   * read. */
+  size_t target_count;
 } GDEFSTOR_FieldSpec;
 
 /** A type declaration. @ref size is `sizeof(GDEFSTOR_TypeSpec)`. */
@@ -200,7 +214,12 @@ typedef struct GDEFSTOR_TypeSpec {
  * refused with ::GDEFSTOR_ERR_UNSUPPORTED: that is a new field and a
  * conversion (AD-15). So is turning ::GDEFSTOR_FIELD_TRANSLATABLE off;
  * turning it on is accepted, and the values already stored are the source
- * language's. REQUIRED and INDEXED may change.
+ * language's. REQUIRED, INDEXED and the targets may change; a commit refuses a
+ * change of targets that leaves a value outside them (gdefstor_write_check()).
+ * Targets on a field that is not a REFERENCE, is personal, or is named by a
+ * personal field (a retired one too) as its subject, a target that is no type
+ * name and a target named twice are ::GDEFSTOR_ERR_INVALID; more than
+ * ::GDEFSTOR_FIELD_MAX_TARGETS are ::GDEFSTOR_ERR_LIMIT.
  *
  * ::GDEFSTOR_FIELD_TRANSLATABLE is for a scalar field, single or multiple,
  * that is not inside a ::GDEFSTOR_FIELD_PER_LANGUAGE field and that no
@@ -231,6 +250,50 @@ typedef struct GDEFSTOR_Type GDEFSTOR_Type;
 GDEFSTOR_API GDEFSTOR_Result gdefstor_type_get(GDEFSTOR_Store * store,
     const char * tenant, size_t tenant_len, const char * type, size_t type_len,
     GDEFSTOR_Type ** out_type);
+
+/**
+ * @brief Read a type's declaration as @p write sees it: its own earlier
+ *   declarations included.
+ *
+ * Opens the write's transaction if nothing has yet.
+ *
+ * @return ::GDEFSTOR_OK, ::GDEFSTOR_ERR_INVALID for a type never declared, or
+ *   a backend's error.
+ */
+GDEFSTOR_API GDEFSTOR_Result gdefstor_write_type_get(GDEFSTOR_Write * write,
+    const char * type, size_t type_len, GDEFSTOR_Type ** out_type);
+
+/**
+ * @brief Check the target types of everything the write changed.
+ *
+ * The rule: each current value and each draft value of a reference field with
+ * targets, in every language and group item, of a record that is not deleted,
+ * is the public id of a record or reservation of a listed type, in the same
+ * tenant. Retired fields are not checked, and neither is history. Whether the
+ * target is published, saved or deleted does not matter.
+ *
+ * The declarations and records are taken as the write leaves them, so the
+ * order of the calls in it does not matter. What is checked: every record the
+ * write saved, reverted, drafted or changed the state of (its current values
+ * and its draft, both); every value and draft of a field whose targets the
+ * write narrowed (a type dropped, targets given to a field that had none or
+ * that was retired, a new field); and, when the write removed a reserved id
+ * or reserved it for another type, every value and draft that holds it.
+ *
+ * gdefstor_write_commit() runs this check itself and aborts the write when it
+ * fails, so it cannot be skipped. Calling it first is for the caller that
+ * wants the reason.
+ *
+ * @param write The write. It stays usable after ::GDEFSTOR_ERR_INVALID; after
+ *   any other failure it is broken.
+ * @param reason NULL, or a buffer that receives a NUL-terminated sentence
+ *   naming the field, on ::GDEFSTOR_ERR_INVALID (empty otherwise).
+ * @param cap Bytes of @p reason. A sentence that does not fit is cut short.
+ * @return ::GDEFSTOR_OK, ::GDEFSTOR_ERR_INVALID when the rule does not hold,
+ *   or the error of a read.
+ */
+GDEFSTOR_API GDEFSTOR_Result gdefstor_write_check(GDEFSTOR_Write * write,
+    char * reason, size_t cap);
 
 /** @brief Release a declaration. NULL is ignored. */
 GDEFSTOR_API void gdefstor_type_free(GDEFSTOR_Type * type);
@@ -279,6 +342,7 @@ typedef struct GDEFSTOR_FieldInfo {
    * a boolean, that says a language has a list of its own. Otherwise
    * UINT32_MAX. Stable. */
   uint32_t marker;
+  size_t target_count;      ///< REFERENCE: its target types; 0 is opaque.
 } GDEFSTOR_FieldInfo;
 
 /**
@@ -288,6 +352,18 @@ typedef struct GDEFSTOR_FieldInfo {
  */
 GDEFSTOR_API GDEFSTOR_Result gdefstor_type_field(const GDEFSTOR_Type * type,
     size_t index, GDEFSTOR_FieldInfo * out);
+
+/**
+ * @brief The name of target type @p target of field @p index. The targets are
+ *   in byte order.
+ *
+ * @param out_name Receives the name; borrowed until the type is freed.
+ * @param out_len Receives its length.
+ * @return ::GDEFSTOR_OK, or ::GDEFSTOR_ERR_INVALID for an index out of range.
+ */
+GDEFSTOR_API GDEFSTOR_Result gdefstor_type_field_target(
+    const GDEFSTOR_Type * type, size_t index, size_t target,
+    const char ** out_name, size_t * out_len);
 
 /**
  * @brief The index of the field at a dotted path, retired or not.

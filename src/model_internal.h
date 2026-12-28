@@ -32,6 +32,7 @@
 #include <ghoti.io/text/json.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 /* Renames for symbols that are not part of the installed API. */
 #define gdefstor_model_id_ok GHOTIIO_DEFSTOR(gdefstor_model_id_ok)
@@ -70,6 +71,8 @@
 #define gdefstor_model_value_json GHOTIIO_DEFSTOR(gdefstor_model_value_json)
 #define gdefstor_model_value_from_json \
   GHOTIIO_DEFSTOR(gdefstor_model_value_from_json)
+#define gdefstor_write_narrowed GHOTIIO_DEFSTOR(gdefstor_write_narrowed)
+#define gdefstor_model_draft_refs GHOTIIO_DEFSTOR(gdefstor_model_draft_refs)
 
 /* "No field": the parent of a root-group field, an unset index. */
 #define GDEFSTOR_NONE SIZE_MAX
@@ -98,6 +101,10 @@ typedef struct GDEFSTOR_MField {
   size_t depth;       /* groups enclosing it */
   uint32_t marker;    /* PER_LANGUAGE: its column in in_group; else
                        * GDEFSTOR_NO_ID */
+  /* REFERENCE: the types a value may point to, in byte order; 0: any id. */
+  char * targets[GDEFSTOR_FIELD_MAX_TARGETS];
+  size_t target_lens[GDEFSTOR_FIELD_MAX_TARGETS];
+  size_t ntargets;
 } GDEFSTOR_MField;
 
 struct GDEFSTOR_Type {
@@ -115,6 +122,24 @@ struct GDEFSTOR_Type {
   uint32_t * col_base;    /* [group]: the first entry of col_field for it */
   size_t * col_field;     /* the field of each column of each group */
 };
+
+/* Whether @p f's values are held to target types now. */
+static inline int gdefstor_model_targeted(const GDEFSTOR_MField * f) {
+  return f->ntargets != 0 && !f->eff_retired;
+}
+
+/* Whether field @p f lists type @p name among its targets. */
+static inline int gdefstor_model_allows(const GDEFSTOR_MField * f,
+    const char * name, size_t name_len) {
+  size_t i;
+  for (i = 0; i < f->ntargets; i++) {
+    if (f->target_lens[i] == name_len &&
+        memcmp(f->targets[i], name, name_len) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
 
 /* Whether the column of group @p group whose entry in col_field is @p f is the
  * marker of a per-language field: a boolean saying a language has a list of
@@ -154,6 +179,7 @@ static inline const GDEFSTOR_MField * gdefstor_model_column(
   tmp->flags = 0;
   tmp->subject = NULL;
   tmp->subject_len = 0;
+  tmp->ntargets = 0;
   return tmp;
 }
 
@@ -303,6 +329,18 @@ GDEFSTOR_Result gdefstor_model_draft_unpack(const GDEFSTOR_Allocator * alloc,
     const uint8_t * json, size_t len, GDEFSTOR_DraftPart ** out,
     size_t * out_count);
 
+/* One value a draft gives a targeted field. */
+typedef GDEFSTOR_Result (*GDEFSTOR_DraftRefFn)(void * ctx, size_t field,
+    const char * id, size_t id_len);
+
+/* Call @p fn for every string a stored draft document gives a targeted field
+ * of @p type, in every language and item. The trees are read by the names of
+ * the declaration, not validated against it: what does not fit is left for
+ * the apply to refuse. */
+GDEFSTOR_Result gdefstor_model_draft_refs(const GDEFSTOR_Allocator * alloc,
+    const GDEFSTOR_Type * type, const uint8_t * json, size_t len,
+    GDEFSTOR_DraftRefFn fn, void * ctx);
+
 /* A stable merge sort of the indexes 0..n-1 by @p cmp (C's qsort takes no
  * context). The array comes from @p alloc. */
 GDEFSTOR_Result gdefstor_model_sort(const GDEFSTOR_Allocator * alloc, size_t n,
@@ -323,6 +361,11 @@ GDEFSTOR_Result gdefstor_model_txn(GDEFSTOR_Write * write, void ** out_txn);
 /* Mark the write broken by @p rc (an error after the backend was written). */
 GDEFSTOR_Result gdefstor_model_break(GDEFSTOR_Write * write,
     GDEFSTOR_Result rc);
+
+/* Note the fields of @p next whose targets take less than @p old's did, for
+ * the write's check. model.c. */
+GDEFSTOR_Result gdefstor_write_narrowed(GDEFSTOR_Write * write,
+    const GDEFSTOR_Type * old, const GDEFSTOR_Type * next);
 
 /* The canonical stored text of a declaration. */
 GDEFSTOR_Result gdefstor_model_type_text(const GDEFSTOR_Type * t,

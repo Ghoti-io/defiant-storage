@@ -795,6 +795,7 @@ static GDEFSTOR_Result import_zip(GDEFSTOR_Store * store,
   GDEFSTOR_SnapModel * sm = NULL;
   GDEFSTOR_Write * write = NULL;
   GDEFSTOR_Result rc;
+  char target_why[512]; /* gdefstor_snap_model_check() */
   int empty = 1;
   int about_found = 0;
   if (store == NULL || (bytes == NULL && len != 0) ||
@@ -911,9 +912,12 @@ static GDEFSTOR_Result import_zip(GDEFSTOR_Store * store,
       goto done;
     }
   }
-  rc = gdefstor_snap_model_check(sm);
+  target_why[0] = '\0';
+  rc = gdefstor_snap_model_check(sm, target_why, sizeof target_why);
   if (rc != GDEFSTOR_OK) {
-    if (rc == GDEFSTOR_ERR_CORRUPT) {
+    if (rc == GDEFSTOR_ERR_CORRUPT && target_why[0] != '\0') {
+      why_set(why, target_why);
+    } else if (rc == GDEFSTOR_ERR_CORRUPT) {
       why_set(why, "the snapshot's entity part does not fit together (an "
                    "entity, revision, version, draft, counter or outbox row "
                    "contradicts another), so nothing was written");

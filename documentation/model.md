@@ -44,7 +44,7 @@ type and flags:
 | `boolean` | 0 or 1 | |
 | `date` | days since 1970-01-01 | years 1 to 9999 |
 | `datetime` | milliseconds since 1970-01-01T00:00Z | years 1 to 9999 |
-| `reference` | another entity's public id | `[0-9A-Za-z_-]`, the public-id rule |
+| `reference` | another entity's public id | `[0-9A-Za-z_-]`, the public-id rule; see Target types |
 | `group` | items holding the group's own fields | at least one field |
 
 Money is a decimal, never a float.
@@ -88,13 +88,52 @@ Declaring is additive. `gdefstor_type_declare()` takes the whole desired tree:
   or `TRANSLATABLE` turned off, is
   `GDEFSTOR_ERR_UNSUPPORTED`: that is a new field and a conversion. A retired
   field keeps its name, so it cannot come back as another type either;
-- `REQUIRED` and `INDEXED` may change;
+- `REQUIRED`, `INDEXED` and a reference field's targets may change (see
+  Target types);
 - a spec equal to what is stored writes nothing.
 
 Every field gets an id, every group and multiple field a group number, every
 single scalar a column in its group. None is ever reused or renumbered, so a
 backend can name tables and columns from them; `gdefstor_type_field()`
 reports them.
+
+## Target types
+
+A `reference` field may declare up to `GDEFSTOR_FIELD_MAX_TARGETS` (8) target
+types, by name. With none, its value is an opaque id: any id is stored, and
+nothing can follow it. Targets are not allowed on a personal field, or on a
+field that a personal field names as its subject (a retired personal field
+still names it), since that holds a key store's subject id. The named types
+need not be declared. They are stored in byte order.
+
+**The rule.** Each current value and each draft value of a field with targets,
+in every language and group item, of a record that is not deleted, is the
+public id of a record or reservation of a listed type, in the same tenant.
+Whether the target is published, saved or deleted does not matter: deleting a
+target neither fails nor edits what points to it. Retired fields and history
+are not checked.
+
+**When.** `gdefstor_write_commit()` checks the rule against the declarations
+and records as the write leaves them, so a write may save a reference before
+it creates the target. A write that breaks the rule commits nothing and
+returns `GDEFSTOR_ERR_INVALID`; `gdefstor_write_check()` runs the same check
+and says which field. It reads, inside the write's transaction:
+
+- every record the write saved, reverted, drafted, undeleted or otherwise
+  changed the state of: its current values and its draft, both;
+- for a field whose targets take less than before (a type dropped, a list given
+  to a field that had none, a retired field restored, a new field), every
+  current value and every draft of the field. Widening a list reads nothing;
+- when a reserved id is removed (`gdefstor_draft_delete()` of a record never
+  saved) or reserved for another type, every value and draft that holds it.
+
+So a type cannot be dropped from a list while a value still points to a record
+of it, unless the same write changes that value, and a deleted record that
+holds one has to be changed to be restored. A snapshot import holds the
+snapshot to the same rule and refuses it as `GDEFSTOR_ERR_CORRUPT`.
+
+A draft is read by the names of the declaration. What does not have the
+declaration's shape is left for `gdefstor_draft_apply()` to refuse.
 
 ## Trees
 
@@ -540,7 +579,8 @@ port:
            {"name":"tags","id":2,"type":"text","scale":0,"flags":1,"retired":0,"subject":null,"group":1,"column":0}]}
 ```
 
-A group field adds `"columns"` and `"fields"`. A stored declaration that does
+A field with targets adds `"targets":["site.page","site.post"]` after
+`"subject"`. A group field adds `"columns"` and `"fields"`. A stored declaration that does
 not parse, or whose ids, groups and columns do not fit together, is
 `GDEFSTOR_ERR_CORRUPT`.
 
@@ -612,7 +652,8 @@ see the last commit, also while a write of the same tenant is open; inside a
 write, each operation sees the write's own earlier ones. An operation
 refused before it reached the backend leaves the
 write usable; one that failed after (an I/O error, a full allocator) marks it
-broken, and its commit aborts and returns that error. Records, counters and
+broken, and its commit aborts and returns that error. A commit also checks
+the target types of what the write changed (Target types). Records, counters and
 outbox appends are entity operations; the outbox's claim, delivery and
 failure calls each open a write of their own.
 

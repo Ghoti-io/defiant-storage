@@ -216,6 +216,7 @@ struct Field {
   unsigned flags = 0;
   std::string subject;
   std::vector<Field> kids;
+  std::vector<std::string> targets;
 };
 
 inline Field F(const char * name, int type, unsigned flags = 0, int scale = 0) {
@@ -241,6 +242,8 @@ inline Field G(const char * name, unsigned flags, std::vector<Field> kids) {
 struct SpecHolder {
   std::vector<Field> owned;
   std::deque<std::vector<GDEFSTOR_FieldSpec>> arrays;
+  std::deque<std::vector<const char *>> target_names;
+  std::deque<std::vector<size_t>> target_lens;
   GDEFSTOR_TypeSpec spec;
   std::string name;
 
@@ -258,6 +261,17 @@ struct SpecHolder {
       if (!fields[i].subject.empty()) {
         out[i].subject = fields[i].subject.data();
         out[i].subject_len = fields[i].subject.size();
+      }
+      if (!fields[i].targets.empty()) {
+        target_names.emplace_back();
+        target_lens.emplace_back();
+        for (const std::string & t : fields[i].targets) {
+          target_names.back().push_back(t.data());
+          target_lens.back().push_back(t.size());
+        }
+        out[i].targets = target_names.back().data();
+        out[i].target_lens = target_lens.back().data();
+        out[i].target_count = fields[i].targets.size();
       }
       if (!fields[i].kids.empty()) {
         out[i].children = Build(fields[i].kids);
@@ -5429,6 +5443,7 @@ TEST_F(ModelSweep, RandomHistoriesMatchAnIndependentModel) {
 #include "language.inc"
 #include "backend.inc"
 #include "snapshot.inc"
+#include "targets.inc"
 #include "sizes.inc"
 
 } /* namespace model_conformance */

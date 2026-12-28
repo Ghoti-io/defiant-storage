@@ -62,6 +62,27 @@ typedef struct GDEFSTOR_Gate {
   struct GDEFSTOR_Gate * next;
 } GDEFSTOR_Gate;
 
+/* A set of byte strings, kept sorted. */
+typedef struct GDEFSTOR_Span {
+  char * p;
+  size_t len;
+} GDEFSTOR_Span;
+
+typedef struct GDEFSTOR_SpanSet {
+  GDEFSTOR_Span * v;
+  size_t n;
+  size_t cap;
+} GDEFSTOR_SpanSet;
+
+/* A reference field whose targets the write narrowed (model.c). */
+typedef struct GDEFSTOR_Narrowed {
+  char * type;
+  size_t type_len;
+  uint32_t field; /* its id */
+  int any;        /* its values were held to no list before */
+  GDEFSTOR_SpanSet dropped;
+} GDEFSTOR_Narrowed;
+
 struct GDEFSTOR_Write {
   GDEFSTOR_Store * store;
   char * tenant;
@@ -74,6 +95,13 @@ struct GDEFSTOR_Write {
   /* Set when an operation failed after it had written to model_txn: the
    * commit then aborts and returns this. */
   GDEFSTOR_Result model_broken;
+  /* What gdefstor_write_check() reads again (model.c): the ids whose values,
+   * draft or state the write changed, the reserved ids it removed or
+   * retyped, and the fields it narrowed. */
+  GDEFSTOR_SpanSet touched;
+  GDEFSTOR_SpanSet gone;
+  GDEFSTOR_Narrowed * narrowed;
+  size_t nnarrowed;
 };
 
 struct GDEFSTOR_Store {
@@ -161,7 +189,10 @@ GDEFSTOR_Result gdefstor_snap_model_export(GDEFSTOR_Store * store,
 GDEFSTOR_Result gdefstor_snap_model_member(GDEFSTOR_SnapModel ** m,
     const GDEFSTOR_Allocator * alloc, const GDEFSTOR_Limits * cap,
     const char * name, size_t name_len, const uint8_t * bytes, size_t len);
-GDEFSTOR_Result gdefstor_snap_model_check(GDEFSTOR_SnapModel * m);
+/* @p reason (NULL, or @p cap bytes, empty on entry) receives a sentence when
+ * a reference field's value is not of a listed type. */
+GDEFSTOR_Result gdefstor_snap_model_check(GDEFSTOR_SnapModel * m,
+    char * reason, size_t cap);
 
 /* Whether the tenant holds any entity truth (a declaration, an entity, a
  * draft, a blind row, a record, a counter or an outbox row), as of the last

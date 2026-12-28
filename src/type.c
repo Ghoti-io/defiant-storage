@@ -79,6 +79,12 @@ static void field_release(const GDEFSTOR_Allocator * alloc,
   gcu_allocator_free(alloc, f->name);
   gcu_allocator_free(alloc, f->path);
   gcu_allocator_free(alloc, f->subject);
+  {
+    size_t i;
+    for (i = 0; i < f->ntargets; i++) {
+      gcu_allocator_free(alloc, f->targets[i]);
+    }
+  }
 }
 
 void gdefstor_type_free(GDEFSTOR_Type * t) {
@@ -122,9 +128,16 @@ static GDEFSTOR_Result push_field(GDEFSTOR_Type * t, size_t * cap,
   f->subject = src->subject == NULL
                    ? NULL
                    : gdefstor_dup(t->alloc, src->subject, src->subject_len);
-  if (f->name == NULL || (src->subject != NULL && f->subject == NULL)) {
-    gcu_allocator_free(t->alloc, f->name);
-    gcu_allocator_free(t->alloc, f->subject);
+  for (f->ntargets = 0; f->ntargets < src->ntargets; f->ntargets++) {
+    f->targets[f->ntargets] = gdefstor_dup(t->alloc,
+        src->targets[f->ntargets], src->target_lens[f->ntargets]);
+    if (f->targets[f->ntargets] == NULL) {
+      break;
+    }
+  }
+  if (f->name == NULL || (src->subject != NULL && f->subject == NULL) ||
+      f->ntargets != src->ntargets) {
+    field_release(t->alloc, f);
     return GDEFSTOR_ERR_OOM;
   }
   *out_index = t->n;
@@ -300,7 +313,63 @@ static GDEFSTOR_Type * type_new(const GDEFSTOR_Allocator * alloc,
   return t;
 }
 
+static int span_cmp(const char * a, size_t an, const char * b, size_t bn) {
+  size_t n = an < bn ? an : bn;
+  int c = n == 0 ? 0 : memcmp(a, b, n);
+  if (c != 0) {
+    return c;
+  }
+  return an < bn ? -1 : (an > bn);
+}
+
 /* ---- checking a spec ----------------------------------------------------- */
+
+static GDEFSTOR_Result check_targets(const GDEFSTOR_FieldSpec * s) {
+  size_t i;
+  size_t j;
+  if (s->target_count == 0) {
+    return GDEFSTOR_OK;
+  }
+  if (s->type != GDEFSTOR_FIELD_REFERENCE ||
+      (s->flags & GDEFSTOR_FIELD_PERSONAL) != 0 || s->targets == NULL ||
+      s->target_lens == NULL) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  if (s->target_count > GDEFSTOR_FIELD_MAX_TARGETS) {
+    return GDEFSTOR_ERR_LIMIT;
+  }
+  for (i = 0; i < s->target_count; i++) {
+    if (s->targets[i] == NULL ||
+        !gdefstor_model_type_name_ok(s->targets[i], s->target_lens[i])) {
+      return GDEFSTOR_ERR_INVALID;
+    }
+    for (j = 0; j < i; j++) {
+      if (same_span(s->targets[i], s->target_lens[i], s->targets[j],
+              s->target_lens[j])) {
+        return GDEFSTOR_ERR_INVALID;
+      }
+    }
+  }
+  return GDEFSTOR_OK;
+}
+
+/* @p f's targets from a spec check_targets() accepted, borrowed, sorted. */
+static void borrow_targets(GDEFSTOR_MField * f,
+    const GDEFSTOR_FieldSpec * s) {
+  size_t i;
+  size_t j;
+  for (i = 0; i < s->target_count; i++) {
+    for (j = i; j > 0 && span_cmp(f->targets[j - 1], f->target_lens[j - 1],
+                             s->targets[i], s->target_lens[i]) > 0;
+         j--) {
+      f->targets[j] = f->targets[j - 1];
+      f->target_lens[j] = f->target_lens[j - 1];
+    }
+    f->targets[j] = (char *)s->targets[i];
+    f->target_lens[j] = s->target_lens[i];
+  }
+  f->ntargets = s->target_count;
+}
 
 static GDEFSTOR_Result check_spec(const GDEFSTOR_FieldSpec * fields,
     size_t count, size_t depth, int in_list, size_t * total) {
@@ -326,6 +395,12 @@ static GDEFSTOR_Result check_spec(const GDEFSTOR_FieldSpec * fields,
     *total += 1;
     if (*total > GDEFSTOR_MODEL_MAX_FIELDS) {
       return GDEFSTOR_ERR_LIMIT;
+    }
+    {
+      GDEFSTOR_Result rc = check_targets(s);
+      if (rc != GDEFSTOR_OK) {
+        return rc;
+      }
     }
     for (j = 0; j < i; j++) {
       if (same_fold(fields[j].name, fields[j].name_len, s->name, s->name_len)) {
@@ -481,6 +556,7 @@ static GDEFSTOR_Result add_new(Merge * m, const GDEFSTOR_FieldSpec * s,
   f.flags = s->flags;
   f.subject = (char *)s->subject;
   f.subject_len = s->subject == NULL ? 0 : s->subject_len;
+  borrow_targets(&f, s);
   f.parent = parent;
   f.id = m->t->next_id;
   f.group = GDEFSTOR_NO_ID;
@@ -577,6 +653,7 @@ static GDEFSTOR_Result merge_group(Merge * m, size_t old_parent,
     copy.retired = 0;
     copy.flags = (o->flags & ~MUTABLE_FLAGS) |
                  (s->flags & (MUTABLE_FLAGS | GDEFSTOR_FIELD_TRANSLATABLE));
+    borrow_targets(&copy, s);
     rc = push_field(m->t, &m->cap, &copy, &at);
     if (rc == GDEFSTOR_OK && o->type == GDEFSTOR_FIELD_GROUP) {
       rc = merge_group(m, i, s->children, s->child_count, at);
@@ -620,6 +697,24 @@ static int subject_translatable(const GDEFSTOR_Type * t) {
       const GDEFSTOR_MField * r = &t->f[j];
       if (r->parent == p->parent &&
           (r->flags & GDEFSTOR_FIELD_TRANSLATABLE) != 0 &&
+          same_span(r->name, r->name_len, p->subject, p->subject_len)) {
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+/* Whether a field with targets is one a personal field names as its subject:
+ * it holds a key store's subject id, not a record's. */
+static int subject_targeted(const GDEFSTOR_Type * t) {
+  size_t i;
+  size_t j;
+  for (i = 0; i < t->n; i++) {
+    const GDEFSTOR_MField * p = &t->f[i];
+    for (j = 0; p->subject != NULL && j < t->n; j++) {
+      const GDEFSTOR_MField * r = &t->f[j];
+      if (r->parent == p->parent && r->ntargets != 0 &&
           same_span(r->name, r->name_len, p->subject, p->subject_len)) {
         return 1;
       }
@@ -689,6 +784,17 @@ static void put_fields(Text * w, const GDEFSTOR_Type * t, size_t parent) {
     } else {
       put_str(w, f->subject, f->subject_len);
     }
+    if (f->ntargets != 0) {
+      size_t k;
+      put(w, ",\"targets\":[");
+      for (k = 0; k < f->ntargets; k++) {
+        if (k > 0) {
+          put(w, ",");
+        }
+        put_str(w, f->targets[k], f->target_lens[k]);
+      }
+      put(w, "]");
+    }
     put(w, ",\"group\":");
     put_num(w, f->group == GDEFSTOR_NO_ID ? -1 : (long long)f->group);
     put(w, ",\"column\":");
@@ -750,6 +856,39 @@ static GDEFSTOR_Result get_u32(const GTEXT_JSON_Value * obj, const char * key,
     return GDEFSTOR_ERR_CORRUPT;
   }
   *out = (uint32_t)v;
+  return GDEFSTOR_OK;
+}
+
+/* The optional "targets" of a stored field, borrowed from @p o: written only
+ * when there is one, in byte order, on a reference that is not personal. */
+static GDEFSTOR_Result parse_targets(GDEFSTOR_MField * f,
+    const GTEXT_JSON_Value * o) {
+  const GTEXT_JSON_Value * a = gtext_json_object_get(o, "targets", 7);
+  size_t i;
+  size_t n;
+  if (a == NULL) {
+    return GDEFSTOR_OK;
+  }
+  n = gtext_json_typeof(a) == GTEXT_JSON_ARRAY ? gtext_json_array_size(a) : 0;
+  if (f->type != GDEFSTOR_FIELD_REFERENCE ||
+      (f->flags & GDEFSTOR_FIELD_PERSONAL) != 0 || n == 0 ||
+      n > GDEFSTOR_FIELD_MAX_TARGETS) {
+    return GDEFSTOR_ERR_CORRUPT;
+  }
+  for (i = 0; i < n; i++) {
+    const char * s;
+    size_t len;
+    if (gtext_json_get_string(gtext_json_array_get(a, i), &s, &len) !=
+            GTEXT_JSON_OK ||
+        !gdefstor_model_type_name_ok(s, len) ||
+        (i > 0 && span_cmp(f->targets[i - 1], f->target_lens[i - 1], s,
+                      len) >= 0)) {
+      return GDEFSTOR_ERR_CORRUPT;
+    }
+    f->targets[i] = (char *)s;
+    f->target_lens[i] = len;
+  }
+  f->ntargets = n;
   return GDEFSTOR_OK;
 }
 
@@ -827,6 +966,9 @@ static GDEFSTOR_Result parse_fields(GDEFSTOR_Type * t, size_t * cap,
       f.subject = (char *)s;
       f.subject_len = s_len;
     } else if (gtext_json_typeof(subj) != GTEXT_JSON_NULL) {
+      return GDEFSTOR_ERR_CORRUPT;
+    }
+    if (parse_targets(&f, o) != GDEFSTOR_OK) {
       return GDEFSTOR_ERR_CORRUPT;
     }
     f.parent = parent;
@@ -910,6 +1052,9 @@ GDEFSTOR_Result gdefstor_model_type_parse(const GDEFSTOR_Allocator * alloc,
   gtext_json_free(root);
   if (rc == GDEFSTOR_OK) {
     rc = finalize(t);
+  }
+  if (rc == GDEFSTOR_OK && subject_targeted(t)) {
+    rc = GDEFSTOR_ERR_CORRUPT;
   }
   if (rc != GDEFSTOR_OK) {
     gdefstor_type_free(t);
@@ -1001,7 +1146,8 @@ GDEFSTOR_Result gdefstor_type_declare(GDEFSTOR_Write * write,
   }
   rc = merge_group(&m, GDEFSTOR_NONE, spec->fields, spec->field_count,
       GDEFSTOR_NONE);
-  if (rc == GDEFSTOR_OK && subject_translatable(m.t)) {
+  if (rc == GDEFSTOR_OK &&
+      (subject_translatable(m.t) || subject_targeted(m.t))) {
     /* A retired personal field still names its subject. */
     rc = GDEFSTOR_ERR_INVALID;
   }
@@ -1029,6 +1175,10 @@ GDEFSTOR_Result gdefstor_type_declare(GDEFSTOR_Write * write,
       return GDEFSTOR_OK;
     }
     gcu_allocator_free(store->alloc, old_text);
+  }
+  /* Recorded before the store: an extra record only costs a scan. */
+  if (rc == GDEFSTOR_OK && old != NULL) {
+    rc = gdefstor_write_narrowed(write, old, m.t);
   }
   if (rc == GDEFSTOR_OK) {
     rc = store->model.type_store(store->model.ctx, txn, m.t,
@@ -1097,7 +1247,34 @@ GDEFSTOR_Result gdefstor_type_field(const GDEFSTOR_Type * type, size_t index,
   out->column = f->type == GDEFSTOR_FIELD_GROUP ? GDEFSTOR_NO_ID : f->column;
   out->in_group = f->in_group;
   out->marker = f->marker;
+  out->target_count = f->ntargets;
   return GDEFSTOR_OK;
+}
+
+GDEFSTOR_Result gdefstor_type_field_target(const GDEFSTOR_Type * type,
+    size_t index, size_t target, const char ** out_name, size_t * out_len) {
+  if (type == NULL || out_name == NULL || out_len == NULL ||
+      index >= type->n || target >= type->f[index].ntargets) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  *out_name = type->f[index].targets[target];
+  *out_len = type->f[index].target_lens[target];
+  return GDEFSTOR_OK;
+}
+
+GDEFSTOR_Result gdefstor_write_type_get(GDEFSTOR_Write * write,
+    const char * type, size_t type_len, GDEFSTOR_Type ** out_type) {
+  void * txn = NULL;
+  GDEFSTOR_Result rc;
+  if (write == NULL || write->store == NULL || out_type == NULL) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  rc = gdefstor_model_txn(write, &txn);
+  if (rc != GDEFSTOR_OK) {
+    return rc;
+  }
+  return gdefstor_model_type_load(write->store, txn, write->tenant,
+      write->tenant_len, type, type_len, out_type);
 }
 
 GDEFSTOR_Result gdefstor_type_find(const GDEFSTOR_Type * type,

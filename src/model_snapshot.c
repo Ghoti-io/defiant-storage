@@ -2467,7 +2467,117 @@ static GDEFSTOR_Result check_entity(const GDEFSTOR_SnapModel * m,
   return GDEFSTOR_OK;
 }
 
-GDEFSTOR_Result gdefstor_snap_model_check(GDEFSTOR_SnapModel * m) {
+/* ---- the targets of reference fields (model.h) ---------------------------- */
+
+typedef struct Targets {
+  const GDEFSTOR_SnapModel * m;
+  const SEnt * const * by_pid;
+  const GDEFSTOR_Type * type;
+  char * reason;
+  size_t cap;
+} Targets;
+
+/* The draft reserving or editing @p pid, or NULL; drafts are sorted by id. */
+static const SDraft * draft_by_pid(const GDEFSTOR_SnapModel * m,
+    const char * pid, size_t pid_len) {
+  size_t lo = 0;
+  size_t hi = m->ndrafts;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    int c = bytes_cmp(m->drafts[mid].pid, m->drafts[mid].pid_len, pid,
+        pid_len);
+    if (c == 0) {
+      return &m->drafts[mid];
+    }
+    if (c < 0) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return NULL;
+}
+
+static GDEFSTOR_Result check_target(void * ctx, size_t field,
+    const char * id, size_t id_len) {
+  const Targets * t = (const Targets *)ctx;
+  const GDEFSTOR_MField * f = &t->type->f[field];
+  const SEnt * e = ent_by_pid(t->m, t->by_pid, id, id_len);
+  if (e != NULL) {
+    if (gdefstor_model_allows(f, e->type, e->type_len)) {
+      return GDEFSTOR_OK;
+    }
+  } else {
+    const SDraft * d = draft_by_pid(t->m, id, id_len);
+    if (d != NULL && gdefstor_model_allows(f, d->type, d->type_len)) {
+      return GDEFSTOR_OK;
+    }
+  }
+  if (t->reason != NULL && t->cap > 0) {
+    snprintf(t->reason, t->cap,
+        "field %.*s of %.*s: a value is not a record of an allowed type, so "
+        "nothing was written",
+        (int)f->path_len, f->path, (int)t->type->name_len, t->type->name);
+  }
+  return GDEFSTOR_ERR_CORRUPT;
+}
+
+static int ent_deleted(const GDEFSTOR_SnapModel * m, const SEnt * e) {
+  return e->nstate > 0 && m->states[e->state0 + e->nstate - 1].deleted;
+}
+
+/* Every current value and every draft value of a targeted field, of a record
+ * that is not deleted, names a record or reservation of a listed type. */
+static GDEFSTOR_Result check_targets(const GDEFSTOR_SnapModel * m,
+    const SEnt * const * by_pid, char * reason, size_t cap) {
+  Targets t;
+  GDEFSTOR_Result rc = GDEFSTOR_OK;
+  size_t i;
+  size_t k;
+  size_t c;
+  t.m = m;
+  t.by_pid = by_pid;
+  t.reason = reason;
+  t.cap = cap;
+  for (i = 0; rc == GDEFSTOR_OK && i < m->nents; i++) {
+    const SEnt * e = &m->ents[i];
+    if (ent_deleted(m, e)) {
+      continue;
+    }
+    for (k = 0; rc == GDEFSTOR_OK && k < e->nver; k++) {
+      const SVer * v = &m->vers[e->ver0 + k];
+      if (v->to != 0) {
+        continue;
+      }
+      /* row_shape_ok() held every version to its type's groups. */
+      t.type = m->types[e->type_at].decl;
+      for (c = 0; rc == GDEFSTOR_OK && c < v->nvals; c++) {
+        size_t field = t.type->col_field[t.type->col_base[v->group] + c];
+        const GDEFSTOR_MField * f = &t.type->f[field];
+        if (v->vals[c].type == GDEFSTOR_FIELD_REFERENCE &&
+            gdefstor_model_targeted(f) &&
+            !gdefstor_model_marker(f, v->group)) {
+          rc = check_target(&t, field, (const char *)v->vals[c].bytes,
+              v->vals[c].len);
+        }
+      }
+    }
+  }
+  for (i = 0; rc == GDEFSTOR_OK && i < m->ndrafts; i++) {
+    const SDraft * d = &m->drafts[i];
+    const SEnt * e = ent_by_pid(m, by_pid, d->pid, d->pid_len);
+    if (e != NULL && ent_deleted(m, e)) {
+      continue;
+    }
+    t.type = m->types[find_type(m, d->type, d->type_len)].decl;
+    rc = gdefstor_model_draft_refs(m->alloc, t.type, d->json, d->json_len,
+        check_target, &t);
+  }
+  return rc;
+}
+
+GDEFSTOR_Result gdefstor_snap_model_check(GDEFSTOR_SnapModel * m,
+    char * reason, size_t cap) {
   const SEnt ** by_pid = NULL;
   size_t * ob_pid = NULL;
   size_t i;
@@ -2530,6 +2640,9 @@ GDEFSTOR_Result gdefstor_snap_model_check(GDEFSTOR_SnapModel * m) {
         (e == NULL && d->base != 0)) {
       rc = GDEFSTOR_ERR_CORRUPT;
     }
+  }
+  if (rc == GDEFSTOR_OK) {
+    rc = check_targets(m, by_pid, reason, cap);
   }
   gcu_allocator_free(m->alloc, (void *)by_pid);
   SORT(m, recs, rec_qcmp);

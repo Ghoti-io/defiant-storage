@@ -39,6 +39,172 @@ static int same_span(const char * a, size_t an, const char * b, size_t bn) {
   return an == bn && (an == 0 || memcmp(a, b, an) == 0);
 }
 
+/* ---- what a write changed, for gdefstor_write_check() -------------------- */
+
+/* Where @p p is, or would go, in @p s (sorted by bytes). */
+static size_t span_set_at(const GDEFSTOR_SpanSet * s, const char * p,
+    size_t len, int * found) {
+  size_t lo = 0;
+  size_t hi = s->n;
+  *found = 0;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    size_t n = s->v[mid].len < len ? s->v[mid].len : len;
+    int c = n == 0 ? 0 : memcmp(s->v[mid].p, p, n);
+    if (c == 0 && s->v[mid].len == len) {
+      *found = 1;
+      return mid;
+    }
+    if (c < 0 || (c == 0 && s->v[mid].len < len)) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+static int span_set_has(const GDEFSTOR_SpanSet * s, const char * p,
+    size_t len) {
+  int found;
+  (void)span_set_at(s, p, len, &found);
+  return found;
+}
+
+static GDEFSTOR_Result span_set_add(const GDEFSTOR_Allocator * alloc,
+    GDEFSTOR_SpanSet * s, const char * p, size_t len) {
+  int found;
+  size_t at = span_set_at(s, p, len, &found);
+  char * copy;
+  if (found) {
+    return GDEFSTOR_OK;
+  }
+  if (s->n == s->cap) {
+    size_t grown = s->cap == 0 ? 8 : s->cap * 2;
+    GDEFSTOR_Span * next = (GDEFSTOR_Span *)gcu_allocator_realloc(alloc, s->v,
+        grown * sizeof *next);
+    if (next == NULL) {
+      return GDEFSTOR_ERR_OOM;
+    }
+    s->v = next;
+    s->cap = grown;
+  }
+  copy = gdefstor_dup(alloc, p, len);
+  if (copy == NULL) {
+    return GDEFSTOR_ERR_OOM;
+  }
+  memmove(&s->v[at + 1], &s->v[at], (s->n - at) * sizeof *s->v);
+  s->v[at].p = copy;
+  s->v[at].len = len;
+  s->n += 1;
+  return GDEFSTOR_OK;
+}
+
+static void span_set_release(const GDEFSTOR_Allocator * alloc,
+    GDEFSTOR_SpanSet * s) {
+  size_t i;
+  for (i = 0; i < s->n; i++) {
+    gcu_allocator_free(alloc, s->v[i].p);
+  }
+  gcu_allocator_free(alloc, s->v);
+  memset(s, 0, sizeof *s);
+}
+
+/* The write is about to change record @p pid. Recorded before the backend is
+ * written: a record noted and then not changed still passes the check. */
+static GDEFSTOR_Result touch(GDEFSTOR_Write * write, const char * pid,
+    size_t pid_len) {
+  return span_set_add(write->store->alloc, &write->touched, pid, pid_len);
+}
+
+/* The narrowing of field @p id of type @p type this write made, or NULL. */
+static GDEFSTOR_Narrowed * narrowed_find(const GDEFSTOR_Write * write,
+    const char * type, size_t type_len, uint32_t id) {
+  size_t i;
+  for (i = 0; i < write->nnarrowed; i++) {
+    GDEFSTOR_Narrowed * n = &write->narrowed[i];
+    if (n->field == id && same_span(n->type, n->type_len, type, type_len)) {
+      return n;
+    }
+  }
+  return NULL;
+}
+
+GDEFSTOR_Result gdefstor_write_narrowed(GDEFSTOR_Write * write,
+    const GDEFSTOR_Type * old, const GDEFSTOR_Type * next) {
+  const GDEFSTOR_Allocator * alloc = write->store->alloc;
+  size_t i;
+  size_t k;
+  for (i = 0; i < next->n; i++) {
+    const GDEFSTOR_MField * f = &next->f[i];
+    const GDEFSTOR_MField * o = NULL;
+    GDEFSTOR_Narrowed * n;
+    int any;
+    size_t dropped = 0;
+    if (!gdefstor_model_targeted(f)) {
+      continue;
+    }
+    for (k = 0; k < old->n; k++) {
+      if (old->f[k].id == f->id) {
+        o = &old->f[k];
+      }
+    }
+    /* Values that were held to no list: of a field new, opaque or retired
+     * until now. (A new one has none stored, but a draft may name it.) */
+    any = o == NULL || !gdefstor_model_targeted(o);
+    for (k = 0; !any && k < o->ntargets; k++) {
+      dropped += !gdefstor_model_allows(f, o->targets[k], o->target_lens[k]);
+    }
+    if (!any && dropped == 0) {
+      continue;
+    }
+    n = narrowed_find(write, next->name, next->name_len, f->id);
+    if (n == NULL) {
+      GDEFSTOR_Narrowed * grown = (GDEFSTOR_Narrowed *)gcu_allocator_realloc(
+          alloc, write->narrowed,
+          (write->nnarrowed + 1) * sizeof *write->narrowed);
+      if (grown == NULL) {
+        return GDEFSTOR_ERR_OOM;
+      }
+      write->narrowed = grown;
+      n = &grown[write->nnarrowed];
+      memset(n, 0, sizeof *n);
+      n->type = gdefstor_dup(alloc, next->name, next->name_len);
+      if (n->type == NULL) {
+        return GDEFSTOR_ERR_OOM;
+      }
+      n->type_len = next->name_len;
+      n->field = f->id;
+      write->nnarrowed += 1;
+    }
+    n->any |= any;
+    for (k = 0; !any && k < o->ntargets; k++) {
+      if (!gdefstor_model_allows(f, o->targets[k], o->target_lens[k])) {
+        GDEFSTOR_Result rc = span_set_add(alloc, &n->dropped, o->targets[k],
+            o->target_lens[k]);
+        if (rc != GDEFSTOR_OK) {
+          return rc;
+        }
+      }
+    }
+  }
+  return GDEFSTOR_OK;
+}
+
+static void write_changes_release(GDEFSTOR_Write * write) {
+  const GDEFSTOR_Allocator * alloc = write->store->alloc;
+  size_t i;
+  span_set_release(alloc, &write->touched);
+  span_set_release(alloc, &write->gone);
+  for (i = 0; i < write->nnarrowed; i++) {
+    gcu_allocator_free(alloc, write->narrowed[i].type);
+    span_set_release(alloc, &write->narrowed[i].dropped);
+  }
+  gcu_allocator_free(alloc, write->narrowed);
+  write->narrowed = NULL;
+  write->nnarrowed = 0;
+}
+
 /* ---- the store and the write --------------------------------------------- */
 
 GDEFSTOR_Result gdefstor_model_ready(const GDEFSTOR_Store * store) {
@@ -165,17 +331,23 @@ GDEFSTOR_Result gdefstor_model_break(GDEFSTOR_Write * write,
 GDEFSTOR_Result gdefstor_model_finish(GDEFSTOR_Write * write, int commit) {
   GDEFSTOR_Store * store = write->store;
   void * txn = write->model_txn;
+  GDEFSTOR_Result refused = GDEFSTOR_OK;
   GDEFSTOR_Result rc;
+  if (commit && txn != NULL && write->model_broken == GDEFSTOR_OK) {
+    refused = gdefstor_write_check(write, NULL, 0);
+  }
   write->model_txn = NULL;
+  write_changes_release(write);
   if (txn == NULL) {
     return GDEFSTOR_OK;
   }
-  if (commit && write->model_broken == GDEFSTOR_OK) {
+  if (commit && write->model_broken == GDEFSTOR_OK &&
+      refused == GDEFSTOR_OK) {
     return store->model.commit(store->model.ctx, txn);
   }
   rc = store->model.abort(store->model.ctx, txn);
   if (commit) {
-    return write->model_broken;
+    return write->model_broken != GDEFSTOR_OK ? write->model_broken : refused;
   }
   return rc;
 }
@@ -847,6 +1019,10 @@ GDEFSTOR_Result gdefstor_entity_create(GDEFSTOR_Write * write,
   e.creator = creator_len == 0 ? "" : creator;
   e.creator_len = creator_len;
   e.created_ms = created_ms;
+  rc = touch(write, public_id, public_id_len);
+  if (rc != GDEFSTOR_OK) {
+    return rc;
+  }
   rc = store->model.entity_insert(store->model.ctx, txn, &e, &row);
   if (rc != GDEFSTOR_OK) {
     return gdefstor_model_break(write, rc);
@@ -959,6 +1135,11 @@ GDEFSTOR_Result gdefstor_entity_set_state(GDEFSTOR_Write * write,
   s.actor = actor_len == 0 ? "" : actor;
   s.actor_len = actor_len;
   s.when_ms = when_ms;
+  rc = touch(write, public_id, public_id_len);
+  if (rc != GDEFSTOR_OK) {
+    ent_release(store->alloc, &e);
+    return rc;
+  }
   rc = store->model.state_append(store->model.ctx, txn, e.row, &s);
   ent_release(store->alloc, &e);
   if (rc != GDEFSTOR_OK) {
@@ -2903,6 +3084,14 @@ static GDEFSTOR_Result save_apply(Save * s, GDEFSTOR_Write * write, void * txn,
     a.source_language = s->source;
     a.source_language_len = s->source_len;
   }
+  if (s->e->pid_len != 0) {
+    rc = touch(write, s->e->pid, s->e->pid_len);
+    if (rc != GDEFSTOR_OK) {
+      gcu_allocator_free(alloc, text);
+      langs_release(&touched);
+      return rc;
+    }
+  }
   rc = write->store->model.apply(write->store->model.ctx, txn, &a);
   gcu_allocator_free(alloc, text);
   langs_release(&touched);
@@ -4526,6 +4715,29 @@ static GDEFSTOR_Result draft_store(GDEFSTOR_Write * write,
   d.json_len = json_len;
   d.schema = schema;
   d.schema_len = schema_len;
+  rc = touch(write, public_id, public_id_len);
+  if (rc == GDEFSTOR_OK && !exists) {
+    /* A reserved id given another type: whoever holds it may no longer
+     * fit. */
+    DraftCatch old;
+    rc = load_draft(store, txn, write->tenant, write->tenant_len, public_id,
+        public_id_len, &old);
+    if (rc == GDEFSTOR_OK) {
+      if (!same_span(old.type, old.type_len, type, type_len)) {
+        rc = span_set_add(store->alloc, &write->gone, public_id,
+            public_id_len);
+      }
+      draft_catch_release(&old);
+    } else if (rc == GDEFSTOR_ERR_INVALID) {
+      rc = GDEFSTOR_OK;
+    }
+  }
+  if (rc != GDEFSTOR_OK) {
+    if (exists) {
+      ent_release(store->alloc, &e);
+    }
+    return rc;
+  }
   rc = store->model.draft_put(store->model.ctx, txn, &d);
   if (exists) {
     ent_release(store->alloc, &e);
@@ -4811,6 +5023,21 @@ GDEFSTOR_Result gdefstor_draft_delete(GDEFSTOR_Write * write,
   if (!exists) {
     return GDEFSTOR_ERR_INVALID;
   }
+  rc = touch(write, public_id, public_id_len);
+  if (rc == GDEFSTOR_OK) {
+    Ent e;
+    rc = find_entity(store, txn, write->tenant, write->tenant_len, public_id,
+        public_id_len, &e);
+    if (rc == GDEFSTOR_OK) {
+      ent_release(store->alloc, &e);
+    } else if (rc == GDEFSTOR_ERR_INVALID) {
+      /* The draft was all there was of the id. */
+      rc = span_set_add(store->alloc, &write->gone, public_id, public_id_len);
+    }
+  }
+  if (rc != GDEFSTOR_OK) {
+    return rc;
+  }
   rc = store->model.draft_delete(store->model.ctx, txn, public_id,
       public_id_len);
   return rc == GDEFSTOR_OK ? rc : gdefstor_model_break(write, rc);
@@ -4910,6 +5137,10 @@ GDEFSTOR_Result gdefstor_draft_apply(GDEFSTOR_Write * write,
   if (rc == GDEFSTOR_OK) {
     rc = plan_trees(&s, lt, c.nparts, source);
   }
+  /* The draft goes, even where the save writes nothing. */
+  if (rc == GDEFSTOR_OK) {
+    rc = touch(write, public_id, public_id_len);
+  }
   if (rc == GDEFSTOR_OK && !exists) {
     GDEFSTOR_ModelEntity me;
     memset(&me, 0, sizeof me);
@@ -4948,6 +5179,479 @@ GDEFSTOR_Result gdefstor_draft_apply(GDEFSTOR_Write * write,
   draft_catch_release(&c);
   if (exists) {
     ent_release(store->alloc, &e);
+  }
+  return rc;
+}
+
+/* ---- target types: the check before a commit ----------------------------- */
+
+/* A record id and the type it resolves to, or NULL for an id of nothing. */
+typedef struct Resolved {
+  char * pid;
+  size_t pid_len;
+  char * type;
+  size_t type_len;
+} Resolved;
+
+typedef struct Check {
+  GDEFSTOR_Write * write;
+  GDEFSTOR_Store * store;
+  const GDEFSTOR_Allocator * alloc;
+  void * txn;
+  char * reason;
+  size_t cap;
+  int violated; /* the rule does not hold, as opposed to a read's error */
+  GDEFSTOR_Type ** types;
+  size_t ntypes;
+  size_t captypes;
+  Resolved * ids; /* by id */
+  size_t nids;
+  size_t capids;
+} Check;
+
+static void check_release(Check * c) {
+  size_t i;
+  for (i = 0; i < c->ntypes; i++) {
+    gdefstor_type_free(c->types[i]);
+  }
+  gcu_allocator_free(c->alloc, c->types);
+  for (i = 0; i < c->nids; i++) {
+    gcu_allocator_free(c->alloc, c->ids[i].pid);
+    gcu_allocator_free(c->alloc, c->ids[i].type);
+  }
+  gcu_allocator_free(c->alloc, c->ids);
+}
+
+/* A declaration as the write leaves it. A record, a draft or a type list
+ * named it, so an undeclared one is damage. */
+static GDEFSTOR_Result check_type(Check * c, const char * name,
+    size_t name_len, const GDEFSTOR_Type ** out) {
+  GDEFSTOR_Type * t = NULL;
+  GDEFSTOR_Result rc;
+  size_t i;
+  for (i = 0; i < c->ntypes; i++) {
+    if (same_span(c->types[i]->name, c->types[i]->name_len, name, name_len)) {
+      *out = c->types[i];
+      return GDEFSTOR_OK;
+    }
+  }
+  if (c->ntypes == c->captypes) {
+    size_t grown = c->captypes == 0 ? 4 : c->captypes * 2;
+    GDEFSTOR_Type ** next = (GDEFSTOR_Type **)gcu_allocator_realloc(c->alloc,
+        c->types, grown * sizeof *next);
+    if (next == NULL) {
+      return GDEFSTOR_ERR_OOM;
+    }
+    c->types = next;
+    c->captypes = grown;
+  }
+  rc = gdefstor_model_type_load(c->store, c->txn, c->write->tenant,
+      c->write->tenant_len, name, name_len, &t);
+  if (rc != GDEFSTOR_OK) {
+    return rc == GDEFSTOR_ERR_INVALID ? GDEFSTOR_ERR_CORRUPT : rc;
+  }
+  c->types[c->ntypes++] = t;
+  *out = t;
+  return GDEFSTOR_OK;
+}
+
+static int type_targeted(const GDEFSTOR_Type * t) {
+  size_t i;
+  for (i = 0; i < t->n; i++) {
+    if (gdefstor_model_targeted(&t->f[i])) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int id_cmp(const char * a, size_t an, const char * b, size_t bn) {
+  size_t n = an < bn ? an : bn;
+  int r = n == 0 ? 0 : memcmp(a, b, n);
+  if (r != 0) {
+    return r;
+  }
+  return an < bn ? -1 : (an > bn);
+}
+
+/* The type of the record or reservation @p pid, remembered. */
+static GDEFSTOR_Result check_resolve(Check * c, const char * pid,
+    size_t pid_len, const Resolved ** out) {
+  size_t lo = 0;
+  size_t hi = c->nids;
+  Resolved r;
+  Ent e;
+  GDEFSTOR_Result rc;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    int d = id_cmp(c->ids[mid].pid, c->ids[mid].pid_len, pid, pid_len);
+    if (d == 0) {
+      *out = &c->ids[mid];
+      return GDEFSTOR_OK;
+    }
+    if (d < 0) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  if (c->nids == c->capids) {
+    size_t grown = c->capids == 0 ? 16 : c->capids * 2;
+    Resolved * next = (Resolved *)gcu_allocator_realloc(c->alloc, c->ids,
+        grown * sizeof *next);
+    if (next == NULL) {
+      return GDEFSTOR_ERR_OOM;
+    }
+    c->ids = next;
+    c->capids = grown;
+  }
+  memset(&r, 0, sizeof r);
+  /* A string that is no id (a draft's may be anything) finds nothing. */
+  rc = find_entity(c->store, c->txn, c->write->tenant, c->write->tenant_len,
+      pid, pid_len, &e);
+  if (rc == GDEFSTOR_OK) {
+    r.type = gdefstor_dup(c->alloc, e.type, e.type_len);
+    r.type_len = e.type_len;
+    ent_release(c->alloc, &e);
+    if (r.type == NULL) {
+      return GDEFSTOR_ERR_OOM;
+    }
+  } else if (rc == GDEFSTOR_ERR_INVALID) {
+    DraftCatch d;
+    rc = load_draft(c->store, c->txn, c->write->tenant, c->write->tenant_len,
+        pid, pid_len, &d);
+    if (rc == GDEFSTOR_OK) {
+      r.type = gdefstor_dup(c->alloc, d.type, d.type_len);
+      r.type_len = d.type_len;
+      draft_catch_release(&d);
+      if (r.type == NULL) {
+        return GDEFSTOR_ERR_OOM;
+      }
+    } else if (rc != GDEFSTOR_ERR_INVALID) {
+      return rc;
+    }
+  } else {
+    return rc;
+  }
+  r.pid = gdefstor_dup(c->alloc, pid, pid_len);
+  r.pid_len = pid_len;
+  if (r.pid == NULL) {
+    gcu_allocator_free(c->alloc, r.type);
+    return GDEFSTOR_ERR_OOM;
+  }
+  memmove(&c->ids[lo + 1], &c->ids[lo], (c->nids - lo) * sizeof *c->ids);
+  c->ids[lo] = r;
+  c->nids += 1;
+  *out = &c->ids[lo];
+  return GDEFSTOR_OK;
+}
+
+/* One value of targeted field @p field: ERR_INVALID, with the reason, unless
+ * it is the id of a record or reservation of a listed type. */
+static GDEFSTOR_Result check_value(Check * c, const GDEFSTOR_Type * type,
+    size_t field, const char * value, size_t value_len) {
+  const GDEFSTOR_MField * f = &type->f[field];
+  const GDEFSTOR_Narrowed * n;
+  const Resolved * r = NULL;
+  GDEFSTOR_Result rc = check_resolve(c, value, value_len, &r);
+  if (rc != GDEFSTOR_OK) {
+    return rc;
+  }
+  if (r->type != NULL && gdefstor_model_allows(f, r->type, r->type_len)) {
+    return GDEFSTOR_OK;
+  }
+  c->violated = 1;
+  if (c->reason != NULL && c->cap > 0) {
+    n = narrowed_find(c->write, type->name, type->name_len, f->id);
+    if (n != NULL && r->type != NULL &&
+        (n->any || span_set_has(&n->dropped, r->type, r->type_len))) {
+      snprintf(c->reason, c->cap,
+          "field %.*s of %.*s: its targets cannot leave out %.*s while a "
+          "value still points to a record of it",
+          (int)f->path_len, f->path, (int)type->name_len, type->name,
+          (int)r->type_len, r->type);
+    } else {
+      snprintf(c->reason, c->cap,
+          "field %.*s of %.*s: a value is not a record of an allowed type",
+          (int)f->path_len, f->path, (int)type->name_len, type->name);
+    }
+  }
+  return GDEFSTOR_ERR_INVALID;
+}
+
+/* What a walk over a draft checks: every targeted field, or one; every value,
+ * or those in a set. */
+typedef struct DraftCheck {
+  Check * c;
+  const GDEFSTOR_Type * type;
+  size_t field;                 /* GDEFSTOR_NONE: every one */
+  const GDEFSTOR_SpanSet * only; /* NULL: every value */
+} DraftCheck;
+
+static GDEFSTOR_Result check_draft_value(void * ctx, size_t field,
+    const char * id, size_t id_len) {
+  DraftCheck * d = (DraftCheck *)ctx;
+  if ((d->field != GDEFSTOR_NONE && d->field != field) ||
+      (d->only != NULL && !span_set_has(d->only, id, id_len))) {
+    return GDEFSTOR_OK;
+  }
+  return check_value(d->c, d->type, field, id, id_len);
+}
+
+/* The draft of @p pid, if it has one. */
+static GDEFSTOR_Result check_draft(Check * c, const char * pid,
+    size_t pid_len, size_t field, const GDEFSTOR_SpanSet * only) {
+  DraftCatch d;
+  DraftCheck dc;
+  const GDEFSTOR_Type * type = NULL;
+  GDEFSTOR_Result rc = load_draft(c->store, c->txn, c->write->tenant,
+      c->write->tenant_len, pid, pid_len, &d);
+  if (rc != GDEFSTOR_OK) {
+    return rc == GDEFSTOR_ERR_INVALID ? GDEFSTOR_OK : rc;
+  }
+  rc = check_type(c, d.type, d.type_len, &type);
+  if (rc == GDEFSTOR_OK && type_targeted(type)) {
+    dc.c = c;
+    dc.type = type;
+    dc.field = field;
+    dc.only = only;
+    rc = gdefstor_model_draft_refs(c->alloc, type, d.json, d.json_len,
+        check_draft_value, &dc);
+  }
+  draft_catch_release(&d);
+  return rc;
+}
+
+/* The current values and the draft of a record the write touched, unless it
+ * leaves the record deleted. */
+static GDEFSTOR_Result check_record(Check * c, const char * pid,
+    size_t pid_len) {
+  const GDEFSTOR_Type * type = NULL;
+  Items items;
+  Ent e;
+  size_t i;
+  GDEFSTOR_Result rc = find_entity(c->store, c->txn, c->write->tenant,
+      c->write->tenant_len, pid, pid_len, &e);
+  if (rc == GDEFSTOR_ERR_INVALID) {
+    /* A reservation, or nothing. */
+    return check_draft(c, pid, pid_len, GDEFSTOR_NONE, NULL);
+  }
+  if (rc != GDEFSTOR_OK) {
+    return rc;
+  }
+  if (e.deleted) {
+    ent_release(c->alloc, &e);
+    return GDEFSTOR_OK;
+  }
+  rc = check_type(c, e.type, e.type_len, &type);
+  if (rc == GDEFSTOR_OK && e.revision != 0 && type_targeted(type)) {
+    rc = load_items(c->store, c->txn, c->write->tenant, c->write->tenant_len,
+        e.row, 0, NULL, 0, 0, &items);
+    for (i = 0; rc == GDEFSTOR_OK && i < items.n; i++) {
+      const Item * it = &items.v[i];
+      size_t col;
+      if (it->group >= type->next_group ||
+          it->nvals > type->group_ncols[it->group]) {
+        rc = GDEFSTOR_ERR_CORRUPT;
+        break;
+      }
+      for (col = 0; rc == GDEFSTOR_OK && col < it->nvals; col++) {
+        size_t field = type->col_field[type->col_base[it->group] + col];
+        const GDEFSTOR_MField * f = &type->f[field];
+        if (it->vals[col].type == GDEFSTOR_FIELD_REFERENCE &&
+            gdefstor_model_targeted(f) &&
+            !gdefstor_model_marker(f, it->group)) {
+          rc = check_value(c, type, field, (const char *)it->vals[col].bytes,
+              it->vals[col].len);
+        }
+      }
+    }
+    items_release(&items);
+  }
+  ent_release(c->alloc, &e);
+  /* An entity's draft is of its type, so there is nothing in one to check
+   * where the type has no targeted field. */
+  if (rc == GDEFSTOR_OK && type_targeted(type)) {
+    rc = check_draft(c, pid, pid_len, GDEFSTOR_NONE, NULL);
+  }
+  return rc;
+}
+
+/* What a scan collects before it checks: a backend's visitor is not the place
+ * to read from that backend again. */
+typedef struct Scan {
+  Check * c;
+  GDEFSTOR_SpanSet holders; /* drafts: ids; types: names */
+  GDEFSTOR_SpanSet values;
+  const GDEFSTOR_SpanSet * only; /* NULL: every value */
+} Scan;
+
+static GDEFSTOR_Result scan_value(void * ctx,
+    const GDEFSTOR_ModelReference * r) {
+  Scan * s = (Scan *)ctx;
+  const GDEFSTOR_Allocator * alloc = s->c->alloc;
+  /* A deleted referrer does not count, and a touched one was checked. */
+  if (r->deleted ||
+      span_set_has(&s->c->write->touched, r->public_id, r->public_id_len) ||
+      (s->only != NULL && !span_set_has(s->only, r->value, r->value_len))) {
+    return GDEFSTOR_OK;
+  }
+  return span_set_add(alloc, &s->values, r->value, r->value_len);
+}
+
+static GDEFSTOR_Result scan_draft(void * ctx, const GDEFSTOR_ModelDraft * d) {
+  Scan * s = (Scan *)ctx;
+  if (span_set_has(&s->c->write->touched, d->public_id, d->public_id_len)) {
+    return GDEFSTOR_OK;
+  }
+  return span_set_add(s->c->alloc, &s->holders, d->public_id,
+      d->public_id_len);
+}
+
+static GDEFSTOR_Result scan_type(void * ctx, const char * name,
+    size_t name_len, const uint8_t * text, size_t text_len) {
+  Scan * s = (Scan *)ctx;
+  (void)text;
+  (void)text_len;
+  return span_set_add(s->c->alloc, &s->holders, name, name_len);
+}
+
+/* The current values of one targeted field across the tenant. */
+static GDEFSTOR_Result scan_field(Check * c, const GDEFSTOR_Type * type,
+    size_t field, const GDEFSTOR_SpanSet * only) {
+  Scan s;
+  size_t i;
+  GDEFSTOR_Result rc;
+  memset(&s, 0, sizeof s);
+  s.c = c;
+  s.only = only;
+  rc = c->store->model.reference_values(c->store->model.ctx, c->txn,
+      c->write->tenant, c->write->tenant_len, type, field, scan_value, &s);
+  for (i = 0; rc == GDEFSTOR_OK && i < s.values.n; i++) {
+    rc = check_value(c, type, field, s.values.v[i].p, s.values.v[i].len);
+  }
+  span_set_release(c->alloc, &s.values);
+  return rc;
+}
+
+/* The drafts of one type, in one field or (GDEFSTOR_NONE) every one. */
+static GDEFSTOR_Result scan_drafts(Check * c, const GDEFSTOR_Type * type,
+    size_t field, const GDEFSTOR_SpanSet * only) {
+  GDEFSTOR_ModelVisitor v;
+  Scan s;
+  size_t i;
+  GDEFSTOR_Result rc;
+  memset(&s, 0, sizeof s);
+  s.c = c;
+  memset(&v, 0, sizeof v);
+  v.ctx = &s;
+  v.draft = scan_draft;
+  rc = c->store->model.draft_list(c->store->model.ctx, c->txn,
+      c->write->tenant, c->write->tenant_len, type->name, type->name_len, &v);
+  for (i = 0; rc == GDEFSTOR_OK && i < s.holders.n; i++) {
+    Ent e;
+    int deleted = 0;
+    rc = find_entity(c->store, c->txn, c->write->tenant,
+        c->write->tenant_len, s.holders.v[i].p, s.holders.v[i].len, &e);
+    if (rc == GDEFSTOR_OK) {
+      deleted = e.deleted;
+      ent_release(c->alloc, &e);
+    } else if (rc == GDEFSTOR_ERR_INVALID) {
+      rc = GDEFSTOR_OK;
+    }
+    if (rc == GDEFSTOR_OK && !deleted) {
+      rc = check_draft(c, s.holders.v[i].p, s.holders.v[i].len, field, only);
+    }
+  }
+  span_set_release(c->alloc, &s.holders);
+  return rc;
+}
+
+static GDEFSTOR_Result check_all(Check * c) {
+  const GDEFSTOR_Write * write = c->write;
+  const GDEFSTOR_Type * type = NULL;
+  GDEFSTOR_Result rc = GDEFSTOR_OK;
+  size_t i;
+  size_t f;
+  for (i = 0; rc == GDEFSTOR_OK && i < write->touched.n; i++) {
+    rc = check_record(c, write->touched.v[i].p, write->touched.v[i].len);
+  }
+  /* Narrowed fields: everything the write did not touch. */
+  for (i = 0; rc == GDEFSTOR_OK && i < write->nnarrowed; i++) {
+    const GDEFSTOR_Narrowed * n = &write->narrowed[i];
+    rc = check_type(c, n->type, n->type_len, &type);
+    for (f = 0; rc == GDEFSTOR_OK && f < type->n; f++) {
+      if (type->f[f].id != n->field || !gdefstor_model_targeted(&type->f[f])) {
+        continue;
+      }
+      rc = scan_field(c, type, f, NULL);
+      if (rc == GDEFSTOR_OK) {
+        rc = scan_drafts(c, type, f, NULL);
+      }
+    }
+  }
+  /* A reserved id that went away or changed type: any field may hold it. */
+  if (rc == GDEFSTOR_OK && write->gone.n > 0) {
+    GDEFSTOR_ModelVisitor v;
+    Scan s;
+    memset(&s, 0, sizeof s);
+    s.c = c;
+    memset(&v, 0, sizeof v);
+    v.ctx = &s;
+    v.type = scan_type;
+    rc = c->store->model.type_list(c->store->model.ctx, c->txn, write->tenant,
+        write->tenant_len, &v);
+    for (i = 0; rc == GDEFSTOR_OK && i < s.holders.n; i++) {
+      rc = check_type(c, s.holders.v[i].p, s.holders.v[i].len, &type);
+      if (rc != GDEFSTOR_OK || !type_targeted(type)) {
+        continue;
+      }
+      for (f = 0; rc == GDEFSTOR_OK && f < type->n; f++) {
+        if (gdefstor_model_targeted(&type->f[f])) {
+          rc = scan_field(c, type, f, &write->gone);
+        }
+      }
+      if (rc == GDEFSTOR_OK) {
+        rc = scan_drafts(c, type, GDEFSTOR_NONE, &write->gone);
+      }
+    }
+    span_set_release(c->alloc, &s.holders);
+  }
+  return rc;
+}
+
+GDEFSTOR_Result gdefstor_write_check(GDEFSTOR_Write * write, char * reason,
+    size_t cap) {
+  Check c;
+  GDEFSTOR_Result rc;
+  if (write == NULL || !write->alive || write->store == NULL) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  if (reason != NULL && cap > 0) {
+    reason[0] = '\0';
+  }
+  if (write->model_broken != GDEFSTOR_OK) {
+    return write->model_broken;
+  }
+  if (write->model_txn == NULL) {
+    return GDEFSTOR_OK;
+  }
+  memset(&c, 0, sizeof c);
+  c.write = write;
+  c.store = write->store;
+  c.alloc = write->store->alloc;
+  c.txn = write->model_txn;
+  c.reason = reason;
+  c.cap = cap;
+  rc = check_all(&c);
+  check_release(&c);
+  if (rc != GDEFSTOR_OK && !c.violated) {
+    /* A read failed: the transaction may no longer be usable, and no read's
+     * ERR_INVALID is the rule's. */
+    if (rc == GDEFSTOR_ERR_INVALID) {
+      rc = GDEFSTOR_ERR_INTERNAL;
+    }
+    return gdefstor_model_break(write, rc);
   }
   return rc;
 }
