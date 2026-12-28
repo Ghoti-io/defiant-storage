@@ -3,16 +3,18 @@
 `gdefstor_entity_query()` and `gdefstor_entity_count()` ask a tree of
 predicates (`and`, `or`, `not`, `=`, `!=`, `in`, `<`, `<=`, `>`, `>=`, `true`,
 `false`, `EXISTS`, `BLIND`), a sort and a page of the current entities of one
-declared type (the entity port, `documentation/model.md`), **in one
-language**: the query names it (`GDEFSTOR_Query::language`, a language tag;
-the count takes it as an argument) and it is required (AD-13: the entity
-layer never speaks SQL). A query is data: the caller builds a bounded tree in
+declared type (the entity port, `documentation/model.md`), **in a fallback
+order of languages**: the query names up to eight
+(`GDEFSTOR_Query::languages`, tags, the most wanted first; the count takes
+them as arguments), and each record's source stands after them, so with none
+a query reads each record's source (AD-13: the entity layer never speaks
+SQL). A query is data: the caller builds a bounded tree in
 its own memory and the port reads it during one call. The operands are
 typed:
 
 | Operand | Its values on an entity | Type |
 |---|---|---|
-| `FIELD` `lines.taxes.amount` | the field's value on every current item of the query's language that has one | the field's |
+| `FIELD` `lines.taxes.amount` | the field's value, as the query's order shows it, on every current item that has one | the field's |
 | `VALUES` | the listed constants, all of one type | theirs |
 | `META` `PUBLISHED`, `DELETED` | the newest state | boolean |
 | `META` `CREATOR` | who created it (none for the system) | reference |
@@ -33,16 +35,24 @@ What it supports:
   their own: `lines.sku = "A-1" and lines.qty = 5` does not say it is the
   same line. An absent value adds nothing; an entity with no revision has no
   field values but still has its facts.
-- **One language.** Every `FIELD` operand and field sort key is read in the
-  query's language, inside an `EXISTS` too (an `OUTER` field is the outer
-  entity's, in the same language), so two conditions on one entity are always
-  about one language. A shared field is its one value in every language. A
-  translatable field is the language's translation, or the source's value
-  when the language is the entity's source, and otherwise absent. A
-  per-language field is the items of that language's own list. Nothing falls
-  back to another language. On an absent value no `=`, `in`, range or `BLIND`
-  holds, `!=` and a `not` around a comparison do, and it sorts as no value.
-  `META` and `ENTITY` read alike in every language.
+- **Fallback.** Every `FIELD` and `BLIND` operand and field sort key reads
+  the value the order shows, inside an `EXISTS` too (an `OUTER` field is the
+  outer entity's). **The source stops the order:** where an entity's source
+  language is in the order, the languages after it are not read for that
+  entity. A shared field is its one value. A translatable value is the first
+  language's that has one, else the source's, and each item of a list every
+  language shares falls back on its own. A per-language field is one
+  language's list, taken whole: the first that has a list, empty or not, else
+  the source's (which may have none); a list under an item of a per-language
+  group is that group's list's. A source that lacks an optional value leaves
+  it to the languages before it, and otherwise the value is absent. On an
+  absent value no `=`, `in`, range or `BLIND` holds, `!=` and a `not` around
+  a comparison do, and it sorts as no value. A hidden value, one a language
+  before it covers, neither matches nor sorts. `META` and `ENTITY` read alike
+  in every language. The fallback is resolved inside the query.
+- **The source.** A `FIELD` or `BLIND` operand with `GDEFSTOR_QUERY_SOURCE`
+  reads each record's source whatever the order, so that one query can filter
+  a list in a visitor's language and decide in the source.
 - `and`, `or` and `not` are the usual truth tables; an `and` or `or` with no
   children is true and false.
 - `EXISTS` names another declared type and holds when some entity of it
@@ -63,9 +73,8 @@ What it supports:
   which counts every match before the offset and the limit.
 
 For a caller whose own values are texts (core's conditions, story S6b),
-three flags and one member read the same data the way such a caller does.
-Each is refused anywhere else, and a query that names none of them means
-exactly what it meant before:
+three flags read the same data the way such a caller does. Each is refused
+anywhere else:
 
 - `GDEFSTOR_QUERY_EMPTY_IF_NONE` on a `FIELD` of a text or reference field:
   with no value on any current item of the language, the operand is the
@@ -77,25 +86,23 @@ exactly what it meant before:
 - `GDEFSTOR_QUERY_FIRST` on a sort key: a multiple scalar field of the root
   group, sorted by the value of its first item (lowest order key, then lowest
   item id) that has one; none sorts as no value.
-- `GDEFSTOR_QueryNode::exists_language` on an `EXISTS`: the other type's
-  `FIELD` operands read that language's items (a relation kept in one
-  language, tested from a list in another); its `OUTER` operands read the
-  query's. NULL is the query's language.
 
 What it refuses, with `GDEFSTOR_ERR_INVALID` unless a limit says otherwise:
-a query with no language, or a tag that is not one; a type never declared; a path that is not an active scalar field (a group, a
+a count of languages with no list of them, or a tag that is not one; a type
+never declared; a path that is not an active scalar field (a group, a
 retired field, a field that does not exist); a personal field anywhere but
 in `BLIND` (its value is ciphertext: never compared, ranged or sorted), and a
 `BLIND` on anything else or with a MAC of another length; sides of different
 types; an ordered comparison on text, references or booleans; `in` without a
 constant list; a `CONST` outside `BLIND`; flags other than `OUTER` and the
-three above, or one of those where it does not apply; `OUTER` outside an
-`EXISTS`; an `EXISTS` inside another, or one naming a language tag that is not
-one; a sort on a nested field or on a multiple field without `FIRST`. The caps
+four above, or one of those where it does not apply (a sort key reads the
+order, never the source alone); `OUTER` outside an `EXISTS`; an `EXISTS`
+inside another; a sort on a nested field or on a multiple field without `FIRST`. The caps
 below are `GDEFSTOR_ERR_LIMIT`.
 
 | Limit | Value |
 |---|---|
+| languages in a query's order | 8 |
 | nesting of the tree | 64 |
 | nodes, counted as the tree is walked | 8192 |
 | constants in one operand | 256 |

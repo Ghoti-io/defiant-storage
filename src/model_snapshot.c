@@ -2342,11 +2342,14 @@ static int row_shape_ok(const GDEFSTOR_SnapModel * m, const SEnt * e,
 }
 
 /* Whether the versions of (@p group, @p item, @p lang) of entity @p e hold at
- * every revision from @p from up to @p to (0: still open). Versions are sorted
+ * every revision from @p from up to @p to (0: still open), and, unless
+ * @p marker is NO_MARKER, mark that column all the while. Versions are sorted
  * by group, item, language and first revision. */
+#define NO_MARKER UINT32_MAX
+
 static int covered(const GDEFSTOR_SnapModel * m, const SEnt * e,
     uint32_t group, uint64_t item, const char * lang, size_t lang_len,
-    uint64_t from, uint64_t to) {
+    uint64_t from, uint64_t to, uint32_t marker) {
   const SVer * v = &m->vers[e->ver0];
   size_t lo = 0;
   size_t hi = e->nver;
@@ -2367,7 +2370,9 @@ static int covered(const GDEFSTOR_SnapModel * m, const SEnt * e,
     const SVer * x = &v[lo];
     if (x->group != group || x->item != item ||
         !same(x->lang, x->lang_len, lang, lang_len) || x->from > from ||
-        (x->to != 0 && x->to <= from)) {
+        (x->to != 0 && x->to <= from) ||
+        (marker != NO_MARKER &&
+            (marker >= x->nvals || x->vals[marker].type == 0))) {
       return 0;
     }
     if (x->to == 0) {
@@ -2428,10 +2433,34 @@ static GDEFSTOR_Result check_entity(const GDEFSTOR_SnapModel * m,
         same(v->lang, v->lang_len, e->source, e->source_len)) {
       continue;
     }
-    if (!covered(m, e, 0, 1, v->lang, v->lang_len, v->from, v->to) ||
+    if (!covered(m, e, 0, 1, v->lang, v->lang_len, v->from, v->to,
+            NO_MARKER) ||
         (!gdefstor_model_group_localized(m->types[e->type_at].decl,
              v->group) &&
-            !covered(m, e, v->group, v->item, "", 0, v->from, v->to))) {
+            !covered(m, e, v->group, v->item, "", 0, v->from, v->to,
+                NO_MARKER))) {
+      return GDEFSTOR_ERR_CORRUPT;
+    }
+  }
+  /* An item of a per-language list is in a list its holder marks: a query
+   * that falls back takes the marker for the list. */
+  for (k = 0; k < e->nver; k++) {
+    const SVer * v = &m->vers[e->ver0 + k];
+    const GDEFSTOR_Type * t = m->types[e->type_at].decl;
+    const GDEFSTOR_MField * f;
+    int own_row;
+    if (v->group == 0) {
+      continue;
+    }
+    f = &t->f[t->group_owner[v->group]];
+    if ((f->flags & GDEFSTOR_FIELD_PER_LANGUAGE) == 0) {
+      continue;
+    }
+    /* The source's list of a shared holder is marked on the '' row. */
+    own_row = !gdefstor_model_group_localized(t, f->in_group) &&
+        same(v->lang, v->lang_len, e->source, e->source_len);
+    if (!covered(m, e, f->in_group, v->parent, own_row ? "" : v->lang,
+            own_row ? 0 : v->lang_len, v->from, v->to, f->marker)) {
       return GDEFSTOR_ERR_CORRUPT;
     }
   }

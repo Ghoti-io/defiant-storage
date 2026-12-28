@@ -23,8 +23,8 @@
  *
  * The language axis of the entity port (model.h, "Languages"; story S6a2):
  * one item tree per language, one revision history for all of them, and a
- * query that reads one language. Included by model.inc, inside its namespace,
- * so every backend runs it. The sweep at the end checks seeded multilingual
+ * query that reads a fallback order of languages, then the source. Included by
+ * model.inc, inside its namespace, so every backend runs it. The sweeps check seeded multilingual
  * histories against a model written apart from the library.
  */
 
@@ -277,7 +277,7 @@ TEST_F(ModelLanguage, ChangingOneLanguageWritesOnlyItsItems) {
   EXPECT_EQ(3u, Head("a1"));
 }
 
-TEST_F(ModelLanguage, AQueryReadsOnlyItsLanguage) {
+TEST_F(ModelLanguage, AQueryReadsItsOrderAndThenTheSource) {
   ThreeArticles();
   Q q;
   const GDEFSTOR_QueryNode * bonjour = q.Cmp(GDEFSTOR_QUERY_EQ,
@@ -295,14 +295,15 @@ TEST_F(ModelLanguage, AQueryReadsOnlyItsLanguage) {
       q.Field("tags"), q.Values({Text("nouvelles")}))));
   EXPECT_EQ(Ids({}, 0), AskIn("en", q.Cmp(GDEFSTOR_QUERY_EQ,
       q.Field("tags"), q.Values({Text("nouvelles")}))));
-  EXPECT_EQ(Ids({"a2"}, 1), AskIn("fr", q.Cmp(GDEFSTOR_QUERY_GE,
+  EXPECT_EQ(Ids({"a2", "a3"}, 2), AskIn("fr", q.Cmp(GDEFSTOR_QUERY_GE,
       q.Field("rank"), q.Values({Integer(2)}))));
   EXPECT_EQ(Ids({"a1", "a3"}, 2), AskIn("en", q.Cmp(GDEFSTOR_QUERY_GE,
       q.Field("rank"), q.Values({Integer(2)}))));
-  /* A sort in fr orders by the fr values: Bonjour, Salut, then a3 (none). */
-  EXPECT_EQ(Ids({"a3", "a1", "a2"}, 3), AskIn("fr", nullptr,
+  /* A sort in fr orders by the values shown: Bonjour, then a3's source
+   * "Hello", then Salut. */
+  EXPECT_EQ(Ids({"a1", "a3", "a2"}, 3), AskIn("fr", nullptr,
       {By(q.Field("title"))}));
-  EXPECT_EQ(Ids({"a3", "a1", "a2"}, 3), AskIn("fr", nullptr,
+  EXPECT_EQ(Ids({"a1", "a3", "a2"}, 3), AskIn("fr", nullptr,
       {By(q.Field("rank")), By(q.Field("title"))}));
   EXPECT_EQ(Ids({"a2", "a3", "a1"}, 3), AskIn("en", nullptr,
       {By(q.Field("rank"))}));
@@ -318,35 +319,30 @@ TEST_F(ModelLanguage, AQueryReadsOnlyItsLanguage) {
   EXPECT_EQ(Ids({"a1", "a3"}, 2), AskIn("en", twin));
   /* And the count agrees. */
   uint64_t n = 0;
+  Chain fr("fr");
   ASSERT_EQ(GDEFSTOR_OK, gdefstor_entity_count(store, kTenant, 2, kArticle,
-      std::strlen(kArticle), "fr", 2, bonjour, &n));
+      std::strlen(kArticle), fr.data(), fr.size(), bonjour, &n));
   EXPECT_EQ(1u, n);
 }
 
-TEST_F(ModelLanguage, AnEntityWithNoTreeInTheLanguageMatchesNoField) {
+TEST_F(ModelLanguage, AnEntityWithNoTreeInTheLanguageIsReadFromItsSource) {
   ThreeArticles();
   Q q;
-  /* a3 is "Hello" in en and has no fr tree. */
+  /* a3 is "Hello" in en, its source, and has no fr tree. */
   const GDEFSTOR_QueryNode * hello = q.Cmp(GDEFSTOR_QUERY_EQ, q.Field("title"),
       q.Values({Text("Hello")}));
   EXPECT_EQ(Ids({"a1", "a3"}, 2), AskIn("en", hello));
-  EXPECT_EQ(Ids({}, 0), AskIn("fr", hello));
-  EXPECT_EQ(Ids({}, 0), AskIn("de", hello));
-  EXPECT_EQ(Ids({}, 0), AskIn("de", q.Cmp(GDEFSTOR_QUERY_GE, q.Field("rank"),
-      q.Values({Integer(0)}))));
-  /* Still an entity of the type: no predicate, or a fact, finds it. */
-  EXPECT_EQ(Ids({"a1", "a2", "a3"}, 3), AskIn("de", nullptr));
-  EXPECT_EQ(Ids({"a1", "a2", "a3"}, 3), AskIn("de", q.Cmp(GDEFSTOR_QUERY_EQ,
-      q.Meta(GDEFSTOR_META_PUBLISHED), q.Values({Int(GDEFSTOR_FIELD_BOOLEAN,
-          0)}))));
-  /* Every field absent: != and a NOT hold, as for an absent value. */
+  EXPECT_EQ(Ids({"a3"}, 1), AskIn("fr", hello));
+  EXPECT_EQ(Ids({"a1", "a3"}, 2), AskIn("de", hello));
+  EXPECT_EQ(Ids({"a1", "a3"}, 2), AskIn("", hello));
+  EXPECT_EQ(Ids({"a1", "a2", "a3"}, 3), AskIn("de", q.Cmp(GDEFSTOR_QUERY_GE,
+      q.Field("rank"), q.Values({Integer(0)}))));
   EXPECT_EQ(Ids({"a3"}, 1), AskIn("fr", q.Op(GDEFSTOR_QUERY_AND,
       {q.Cmp(GDEFSTOR_QUERY_NE, q.Field("title"), q.Values({Text("Bonjour"),
            Text("Salut")}))})));
-  /* It sorts as no value: first ascending, last descending. */
-  EXPECT_EQ(Ids({"a3", "a1", "a2"}, 3), AskIn("fr", nullptr,
+  EXPECT_EQ(Ids({"a1", "a2", "a3"}, 3), AskIn("fr", nullptr,
       {By(q.Field("rank"))}));
-  EXPECT_EQ(Ids({"a2", "a1", "a3"}, 3), AskIn("fr", nullptr,
+  EXPECT_EQ(Ids({"a2", "a3", "a1"}, 3), AskIn("fr", nullptr,
       {By(q.Field("rank"), true)}));
 }
 
@@ -834,25 +830,25 @@ TEST_F(ModelLanguage, TagsAreCheckedAndComparedByBytes) {
     EXPECT_EQ(GDEFSTOR_ERR_INVALID, SaveLangs("a1", 2, {{bad, &any}}));
     Node n;
     EXPECT_EQ(GDEFSTOR_ERR_INVALID, TreeIn("a1", bad, 0, &n));
-    if (bad.find('\0') == std::string::npos) {
-      EXPECT_EQ(GDEFSTOR_ERR_INVALID, Ask(store, kArticle, nullptr, {}, 0, 0,
-          bad.c_str()).rc);
-    }
+    const GDEFSTOR_QueryLanguage one = {bad.data(), bad.size()};
+    uint64_t counted = 0;
+    EXPECT_EQ(GDEFSTOR_ERR_INVALID, gdefstor_entity_count(store, kTenant, 2,
+        kArticle, std::strlen(kArticle), &one, 1, nullptr, &counted));
   }
   /* A language named twice in one save. */
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, SaveLangs("a1", 2, {{"de", &any},
       {"de", &any}}));
   EXPECT_EQ(truth, Dump(GDEFSTOR_MODEL_TRUTH));
-  /* A query binds one language: none is refused, and so is a count's. */
-  GDEFSTOR_Query q;
-  std::memset(&q, 0, sizeof q);
-  q.size = sizeof q;
-  GDEFSTOR_QueryResult * r = nullptr;
-  EXPECT_EQ(GDEFSTOR_ERR_INVALID, gdefstor_entity_query(store, kTenant, 2,
-      kArticle, std::strlen(kArticle), &q, &r));
+  /* A query of no language reads each source; a count with no list of its
+   * languages, and one of too many, are refused. */
+  EXPECT_EQ(Ids({"a1"}, 1), Ask(store, kArticle, nullptr, {}, 0, 0, ""));
   uint64_t n = 0;
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, gdefstor_entity_count(store, kTenant, 2,
-      kArticle, std::strlen(kArticle), nullptr, 0, nullptr, &n));
+      kArticle, std::strlen(kArticle), nullptr, 1, nullptr, &n));
+  EXPECT_EQ(GDEFSTOR_OK, Ask(store, kArticle, nullptr, {}, 0, 0,
+      "a b c d e f g h").rc);
+  EXPECT_EQ(GDEFSTOR_ERR_LIMIT, Ask(store, kArticle, nullptr, {}, 0, 0,
+      "a b c d e f g h i").rc);
   /* History and diff take a tag or none. */
   GDEFSTOR_History * h = nullptr;
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, gdefstor_entity_history(store, kTenant, 2,
@@ -928,7 +924,7 @@ TEST_F(ModelLanguageBlind, BlindRowsAndSubjectsNameTheirLanguage) {
   for (GDEFSTOR_Tree * t : trees) {
     gdefstor_tree_free(t);
   }
-  /* Blind equality reads the query's language. */
+  /* Blind equality reads the value the order shows. */
   Q q;
   auto blind = [&](const char * lang, const std::string & plain) {
     return Ask(store, kNamed, q.Cmp(GDEFSTOR_QUERY_BLIND, q.Field("name"),
@@ -938,6 +934,9 @@ TEST_F(ModelLanguageBlind, BlindRowsAndSubjectsNameTheirLanguage) {
   EXPECT_EQ(Ids({}, 0), blind("fr", "ann"));
   EXPECT_EQ(Ids({"m1"}, 1), blind("fr", "anne"));
   EXPECT_EQ(Ids({}, 0), blind("de", "anne"));
+  EXPECT_EQ(Ids({"m1"}, 1), blind("de", "ann"));
+  EXPECT_EQ(Ids({"m1"}, 1), blind("de fr", "anne"));
+  EXPECT_EQ(Ids({}, 0), blind("de fr", "ann"));
   /* The history lookup finds every language, each hit naming its own. */
   std::string mac = MacOf("anne");
   GDEFSTOR_BlindHits * h = nullptr;
@@ -1389,11 +1388,10 @@ TEST_F(ModelShared, AFieldMadeTranslatableKeepsItsValuesAsTheSources) {
   EXPECT_EQ(0u, In("l1", "fr").vals.count("note"));
 }
 
-/* Before a fallback chain: a shared field is the shared value in every
- * language, a translatable one the language's own, or the base value when the
- * language is the source, and a per-language list the language's own. The
- * source here is not "en". */
-TEST_F(ModelShared, AQueryReadsTheBaseValueInTheSourceLanguageOnly) {
+/* A shared field is the shared value in every language, a translatable one and
+ * a per-language list the first language's that has one, and the source's
+ * after them. The source here is not "en". */
+TEST_F(ModelShared, AQueryNeverReadsPastTheSource) {
   const char * const kMenu = "site.menu";
   ASSERT_EQ(GDEFSTOR_OK, Declare(kMenu, {
       F("title", GDEFSTOR_FIELD_TEXT, GDEFSTOR_FIELD_TRANSLATABLE),
@@ -1417,13 +1415,16 @@ TEST_F(ModelShared, AQueryReadsTheBaseValueInTheSourceLanguageOnly) {
   EXPECT_EQ(one, found("fr", "title", "soupe"));
   EXPECT_EQ(one, found("de", "title", "Suppe"));
   EXPECT_EQ(none, found("de", "title", "soupe"));
-  EXPECT_EQ(none, found("en", "title", "soupe"));
+  EXPECT_EQ(one, found("en", "title", "soupe"));
+  /* The source stops the order: nothing after it is read. */
+  EXPECT_EQ(one, found("en fr de", "title", "soupe"));
+  EXPECT_EQ(one, found("en de fr", "title", "Suppe"));
   for (const char * lang : {"fr", "de", "en"}) {
     EXPECT_EQ(one, found(lang, "code", "k")) << lang;
   }
   EXPECT_EQ(one, found("fr", "words", "chaud"));
-  EXPECT_EQ(none, found("de", "words", "chaud"));
-  EXPECT_EQ(none, found("en", "words", "chaud"));
+  EXPECT_EQ(one, found("de", "words", "chaud"));
+  EXPECT_EQ(one, found("en", "words", "chaud"));
 }
 
 /* A translation of a personal value is about the person the record names: it
@@ -1927,6 +1928,9 @@ TEST_F(ModelLanguageSweep, SeededHistoriesAgreeWithAModel) {
         for (int e = 0; e < kEntities; e++) {
           const State & s = hist[e].back();
           auto it = s.find(l);
+          if (it == s.end()) {
+            it = s.find(source[e]);
+          }
           if (it != s.end() && it->second.first == t) {
             rows.push_back({{it->second.second, it->second.first}, e});
           }
@@ -1942,11 +1946,15 @@ TEST_F(ModelLanguageSweep, SeededHistoriesAgreeWithAModel) {
             {By(q.Field("rank")), By(q.Field("title"))}, 0, 0, l.c_str()))
             << l << " " << t;
       }
-      /* A sort over every entity: no tree in the language sorts as none. */
+      /* A sort over every entity: no tree in the language sorts as its
+       * source. */
       std::vector<std::pair<std::pair<int, int64_t>, int>> rows;
       for (int e = 0; e < kEntities; e++) {
         const State & s = hist[e].back();
         auto it = s.find(l);
+        if (it == s.end()) {
+          it = s.find(source[e]);
+        }
         rows.push_back({{it == s.end() ? 0 : 1,
             it == s.end() ? 0 : it->second.second}, e});
       }
@@ -1969,13 +1977,16 @@ struct SharedModel {
     uint64_t id;
     std::string sku;
     std::string label; /* the source's */
+    std::vector<std::string> notes; /* the source's own list */
   };
   struct Own {
     std::string title; /* empty: none */
     std::map<uint64_t, std::string> labels;
     std::vector<std::string> keywords;
+    std::map<uint64_t, std::vector<std::string>> notes; /* by line */
     bool operator==(const Own & o) const {
-      return title == o.title && labels == o.labels && keywords == o.keywords;
+      return title == o.title && labels == o.labels &&
+          keywords == o.keywords && notes == o.notes;
     }
   };
   std::string title;
@@ -1991,7 +2002,8 @@ struct SharedModel {
     }
     for (size_t i = 0; i < lines.size(); i++) {
       if (lines[i].id != o.lines[i].id || lines[i].sku != o.lines[i].sku ||
-          lines[i].label != o.lines[i].label) {
+          lines[i].label != o.lines[i].label ||
+          lines[i].notes != o.lines[i].notes) {
         return false;
       }
     }
@@ -2009,6 +2021,9 @@ struct SharedModel {
       Node x;
       x.id = l.id;
       x.Set("sku", Text(l.sku.c_str())).Set("label", Text(l.label.c_str()));
+      for (const std::string & k : l.notes) {
+        x.Add("notes", One(Text(k.c_str())));
+      }
       n.Add("lines", x);
     }
     return n;
@@ -2036,6 +2051,12 @@ struct SharedModel {
       if (it != o.labels.end()) {
         x.Set("label", Text(it->second.c_str()));
       }
+      auto own = o.notes.find(l.id);
+      if (own != o.notes.end()) {
+        for (const std::string & k : own->second) {
+          x.Add("notes", One(Text(k.c_str())));
+        }
+      }
       n.Add("lines", x);
     }
     return n;
@@ -2047,6 +2068,11 @@ inline Node Followed(Node n) {
   n.id = 0;
   for (Node & k : n.kids["keywords"]) {
     k.id = 0;
+  }
+  for (Node & line : n.kids["lines"]) {
+    for (Node & k : line.kids["notes"]) {
+      k.id = 0;
+    }
   }
   return n;
 }
@@ -2114,11 +2140,23 @@ TEST_F(ModelSharedSweep, SeededHistoriesAgreeWithAModel) {
         if (!next.lines.empty() && pick(3) == 0) {
           next.lines[pick(next.lines.size())].label = word();
         }
+        if (!next.lines.empty() && pick(3) == 0) {
+          next.lines[pick(next.lines.size())].notes.assign(pick(3), word());
+        }
         if (next.lines.size() < 4 && pick(2) == 0) {
-          next.lines.push_back({0, word(), word()});
+          next.lines.push_back({0, word(), word(),
+              std::vector<std::string>(pick(2), word())});
         }
         /* An item gone takes its translations with it. */
         for (auto & kv : next.langs) {
+          for (auto it = kv.second.notes.begin();
+               it != kv.second.notes.end();) {
+            bool kept = false;
+            for (const SharedModel::Line & l : next.lines) {
+              kept |= l.id == it->first;
+            }
+            it = kept ? std::next(it) : kv.second.notes.erase(it);
+          }
           for (auto it = kv.second.labels.begin();
                it != kv.second.labels.end();) {
             bool kept = false;
@@ -2151,6 +2189,14 @@ TEST_F(ModelSharedSweep, SeededHistoriesAgreeWithAModel) {
             o.labels[line.id] = word();
           } else if (pick(4) == 0) {
             o.labels.erase(line.id);
+          }
+          if (pick(4) == 0) {
+            std::vector<std::string> notes(pick(3), word());
+            if (notes.empty()) {
+              o.notes.erase(line.id);
+            } else {
+              o.notes[line.id] = notes;
+            }
           }
         }
         next.langs[l] = o;
@@ -2194,46 +2240,425 @@ TEST_F(ModelSharedSweep, SeededHistoriesAgreeWithAModel) {
         EXPECT_EQ(m.Source(), Followed(In(pid, "en", r))) << pid << " r" << r;
       }
     }
-    /* A translatable field matches its language's value, and a shared one
-     * the same entities in every language, one it has no tree in included. */
-    for (const std::string & l :
-        {std::string("en"), std::string("fr"), std::string("de")}) {
+    /* Orders of none to three languages against the model: the source ("en")
+     * stops an order; a translatable value is the first language's that has
+     * one; a per-language list is the first language's that has one; a shared
+     * field is one value; and a SOURCE operand reads no order. */
+    for (const char * order : {"", "en", "fr", "de", "fr de", "de fr",
+             "en fr", "es fr de", "fr en de"}) {
+      Chain chain(order);
+      std::vector<std::string> read;
+      for (const std::string & l : chain.tags) {
+        if (l == "en") {
+          break;
+        }
+        read.push_back(l);
+      }
       for (const std::string & v : kWords) {
         std::vector<std::string> titled;
         std::vector<std::string> coded;
         std::vector<std::string> listed;
+        std::vector<std::string> labelled;
+        std::vector<std::string> source_titled;
+        std::vector<std::string> source_listed;
+        std::vector<std::string> noted;
         for (int e = 0; e < kEntities; e++) {
           std::string pid = run + "e" + std::to_string(e);
           const SharedModel & m = hist[e].back();
-          auto it = m.langs.find(l);
-          std::string title = l == "en" ? m.title
-              : it == m.langs.end() ? std::string() : it->second.title;
-          if (title == v) {
+          std::string title;
+          const std::vector<std::string> * words = nullptr;
+          for (const std::string & l : read) {
+            auto it = m.langs.find(l);
+            if (it == m.langs.end()) {
+              continue;
+            }
+            if (title.empty()) {
+              title = it->second.title;
+            }
+            if (words == nullptr && !it->second.keywords.empty()) {
+              words = &it->second.keywords;
+            }
+          }
+          if ((title.empty() ? m.title : title) == v) {
             titled.push_back(pid);
+          }
+          if (m.title == v) {
+            source_titled.push_back(pid);
           }
           if (m.code == v) {
             coded.push_back(pid);
           }
-          const std::vector<std::string> none;
-          const std::vector<std::string> & words = l == "en" ? m.keywords
-              : it == m.langs.end() ? none : it->second.keywords;
-          if (std::find(words.begin(), words.end(), v) != words.end()) {
+          const std::vector<std::string> & shown =
+              words == nullptr ? m.keywords : *words;
+          if (std::find(shown.begin(), shown.end(), v) != shown.end()) {
             listed.push_back(pid);
+          }
+          if (std::find(m.keywords.begin(), m.keywords.end(), v) !=
+              m.keywords.end()) {
+            source_listed.push_back(pid);
+          }
+          bool some = false;
+          bool note = false;
+          for (const SharedModel::Line & line : m.lines) {
+            const std::vector<std::string> * notes = &line.notes;
+            for (const std::string & l : read) {
+              auto it = m.langs.find(l);
+              if (it != m.langs.end() &&
+                  it->second.notes.count(line.id) != 0) {
+                notes = &it->second.notes.at(line.id);
+                break;
+              }
+            }
+            note |= std::find(notes->begin(), notes->end(), v) != notes->end();
+            std::string label = line.label;
+            for (const std::string & l : read) {
+              auto it = m.langs.find(l);
+              if (it != m.langs.end() &&
+                  it->second.labels.count(line.id) != 0) {
+                label = it->second.labels.at(line.id);
+                break;
+              }
+            }
+            some |= label == v;
+          }
+          if (some) {
+            labelled.push_back(pid);
+          }
+          if (note) {
+            noted.push_back(pid);
           }
         }
         Q q;
-        Answer a = Ask(store, type.c_str(), q.Cmp(GDEFSTOR_QUERY_EQ,
-            q.Field("title"), q.Values({Text(v.c_str())})), {}, 0, 0,
-            l.c_str());
-        EXPECT_EQ(Ids(titled, titled.size()), a) << l << " title " << v;
-        a = Ask(store, type.c_str(), q.Cmp(GDEFSTOR_QUERY_EQ,
-            q.Field("code"), q.Values({Text(v.c_str())})), {}, 0, 0, l.c_str());
-        EXPECT_EQ(Ids(coded, coded.size()), a) << l << " code " << v;
-        a = Ask(store, type.c_str(), q.Cmp(GDEFSTOR_QUERY_EQ,
-            q.Field("keywords"), q.Values({Text(v.c_str())})), {}, 0, 0,
-            l.c_str());
-        EXPECT_EQ(Ids(listed, listed.size()), a) << l << " keywords " << v;
+        auto ask = [&](GDEFSTOR_QueryOperand field) {
+          return Ask(store, type.c_str(), q.Cmp(GDEFSTOR_QUERY_EQ, field,
+              q.Values({Text(v.c_str())})), {}, 0, 0, order);
+        };
+        auto source = [&](const char * path) {
+          GDEFSTOR_QueryOperand o = q.Field(path);
+          o.flags = GDEFSTOR_QUERY_SOURCE;
+          return o;
+        };
+        EXPECT_EQ(Ids(titled, titled.size()), ask(q.Field("title")))
+            << order << " title " << v;
+        EXPECT_EQ(Ids(coded, coded.size()), ask(q.Field("code")))
+            << order << " code " << v;
+        EXPECT_EQ(Ids(listed, listed.size()), ask(q.Field("keywords")))
+            << order << " keywords " << v;
+        EXPECT_EQ(Ids(labelled, labelled.size()), ask(q.Field("lines.label")))
+            << order << " label " << v;
+        EXPECT_EQ(Ids(noted, noted.size()), ask(q.Field("lines.notes")))
+            << order << " notes " << v;
+        EXPECT_EQ(Ids(source_titled, source_titled.size()),
+            ask(source("title"))) << order << " source title " << v;
+        EXPECT_EQ(Ids(source_listed, source_listed.size()),
+            ask(source("keywords"))) << order << " source keywords " << v;
       }
     }
   }
+}
+
+/* ---- fallback ------------------------------------------------------------ */
+
+const char * const kPage = "site.page";
+
+/* Translatable values (single, multiple, in a shared group), a per-language
+ * list at the root, one under a shared group, and a per-language group with a
+ * list of its own under it. */
+inline std::vector<Field> PageType() {
+  const uint32_t tr = GDEFSTOR_FIELD_TRANSLATABLE;
+  const uint32_t many = GDEFSTOR_FIELD_MULTIPLE;
+  const uint32_t per = GDEFSTOR_FIELD_MULTIPLE | GDEFSTOR_FIELD_PER_LANGUAGE;
+  return {F("title", GDEFSTOR_FIELD_TEXT, tr),
+      F("summary", GDEFSTOR_FIELD_TEXT, tr),
+      F("body", GDEFSTOR_FIELD_TEXT, tr),
+      F("alts", GDEFSTOR_FIELD_TEXT, many | tr),
+      F("words", GDEFSTOR_FIELD_TEXT, per),
+      G("steps", many, {F("label", GDEFSTOR_FIELD_TEXT, tr),
+          F("notes", GDEFSTOR_FIELD_TEXT, per)}),
+      G("blocks", per, {F("head", GDEFSTOR_FIELD_TEXT),
+          G("parts", many, {F("t", GDEFSTOR_FIELD_TEXT)})})};
+}
+
+class ModelFallback : public ModelLanguage {
+ protected:
+  void SetUp() override {
+    ModelLanguage::SetUp();
+    ASSERT_EQ(GDEFSTOR_OK, Declare(kPage, PageType()));
+  }
+
+  /* The pages whose @p field equals @p v, by @p order. */
+  Answer Has(const char * order, const char * field, const char * v,
+      int flags = 0) {
+    Q q;
+    GDEFSTOR_QueryOperand o = q.Field(field);
+    o.flags = flags;
+    return Ask(store, kPage, q.Cmp(GDEFSTOR_QUERY_EQ, o,
+        q.Values({Text(v)})), {}, 0, 0, order);
+  }
+
+  /* Save the current tree of @p lang, or a new one, after @p edit, marking
+   * an empty list of @p empty on the root. */
+  void Change(const std::string & pid, const char * lang,
+      const std::function<void(Node &)> & edit, const char * empty = nullptr) {
+    Node n;
+    if (TreeIn(pid, lang, 0, &n) != GDEFSTOR_OK) {
+      n = Node();
+    }
+    edit(n);
+    GDEFSTOR_Tree * t = Build(n);
+    if (empty != nullptr) {
+      ASSERT_EQ(GDEFSTOR_OK,
+          gdefstor_tree_set_list(t, 0, empty, std::strlen(empty)));
+    }
+    ASSERT_EQ(GDEFSTOR_OK, SaveTreeAs(store, pid, Head(pid), lang, t));
+  }
+
+  /* A tree of @p lang that translates the shared steps and alts by id, from
+   * the source's: each given text, or none for "". */
+  Node Translating(const std::string & pid, const char * source,
+      std::vector<const char *> steps, std::vector<const char *> alts) {
+    Node from = In(pid, source);
+    Node n;
+    for (size_t i = 0; i < from.kids["steps"].size(); i++) {
+      Node x;
+      x.id = from.kids["steps"][i].id;
+      if (i < steps.size() && steps[i][0] != '\0') {
+        x.Set("label", Text(steps[i]));
+      }
+      n.Add("steps", x);
+    }
+    for (size_t i = 0; i < from.kids["alts"].size(); i++) {
+      if (i < alts.size() && alts[i][0] != '\0') {
+        Node x = One(Text(alts[i]));
+        x.id = from.kids["alts"][i].id;
+        n.Add("alts", x);
+      }
+    }
+    return n;
+  }
+};
+
+TEST_F(ModelFallback, EachValueFallsBackOnItsOwnAndTheSourceStopsTheOrder) {
+  ASSERT_EQ(GDEFSTOR_OK, Create(kPage, "p1"));
+  Node en;
+  en.Set("title", Text("T-en")).Set("summary", Text("S-en"))
+      .Set("body", Text("B-en"));
+  for (const char * s : {"s1", "s2", "s3"}) {
+    en.Add("steps").Set("label", Text(s));
+    en.Add("alts", One(Text((std::string("a") + s).c_str())));
+  }
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("p1", 0, {{"en", &en}}));
+  Node fr = Translating("p1", "en", {"", "s2-fr"}, {"", "as2-fr"});
+  fr.Set("title", Text("T-fr")).Set("summary", Text("S-fr"));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("p1", 1, {{"fr", &fr}}));
+  Node ca = Translating("p1", "en", {}, {});
+  ca.Set("summary", Text("S-ca"));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("p1", 2, {{"fr-CA", &ca}}));
+  const char * const order = "fr-CA fr";
+  const Answer one = Ids({"p1"}, 1);
+  const Answer none = Ids({}, 0);
+  EXPECT_EQ(one, Has(order, "title", "T-fr"));
+  EXPECT_EQ(none, Has(order, "title", "T-en"));
+  EXPECT_EQ(one, Has(order, "summary", "S-ca"));
+  EXPECT_EQ(none, Has(order, "summary", "S-fr"));
+  EXPECT_EQ(one, Has(order, "body", "B-en"));
+  /* Item by item: en, fr, en. */
+  for (const char * field : {"steps.label", "alts"}) {
+    const std::string p = field[0] == 'a' ? "a" : "";
+    EXPECT_EQ(one, Has(order, field, (p + "s1").c_str())) << field;
+    EXPECT_EQ(none, Has(order, field, (p + "s2").c_str())) << field;
+    EXPECT_EQ(one, Has(order, field, (p + "s2-fr").c_str())) << field;
+    EXPECT_EQ(one, Has(order, field, (p + "s3").c_str())) << field;
+  }
+  /* The source in the order: nothing after it. */
+  EXPECT_EQ(one, Has("en fr", "title", "T-en"));
+  EXPECT_EQ(one, Has("fr-CA en fr", "title", "T-en"));
+  EXPECT_EQ(one, Has("fr-CA en fr", "summary", "S-ca"));
+  EXPECT_EQ(one, Has("fr-CA en fr", "steps.label", "s2"));
+  /* A SOURCE operand, whatever the order. */
+  EXPECT_EQ(one, Has(order, "title", "T-en", GDEFSTOR_QUERY_SOURCE));
+  EXPECT_EQ(one, Has(order, "steps.label", "s2", GDEFSTOR_QUERY_SOURCE));
+  EXPECT_EQ(none, Has(order, "summary", "S-ca", GDEFSTOR_QUERY_SOURCE));
+  /* Field against field, each side as shown. */
+  Q q;
+  GDEFSTOR_QueryOperand src = q.Field("title");
+  src.flags = GDEFSTOR_QUERY_SOURCE;
+  EXPECT_EQ(one, Ask(store, kPage, q.Cmp(GDEFSTOR_QUERY_NE, q.Field("title"),
+      src), {}, 0, 0, order));
+  EXPECT_EQ(one, Ask(store, kPage, q.Cmp(GDEFSTOR_QUERY_EQ, q.Field("body"),
+      q.Field("body")), {}, 0, 0, order));
+}
+
+TEST_F(ModelFallback, ASortAndAPageFollowTheValuesShown) {
+  const char * const rows[][3] = {{"p1", "b", "z"}, {"p2", "c", ""},
+      {"p3", "d", "a"}};
+  for (const auto & r : rows) {
+    ASSERT_EQ(GDEFSTOR_OK, Create(kPage, r[0]));
+    Node en;
+    en.Set("title", Text(r[1]));
+    en.Add("alts", One(Text(r[1])));
+    en.Add("words", One(Text(r[1])));
+    ASSERT_EQ(GDEFSTOR_OK, SaveLangs(r[0], 0, {{"en", &en}}));
+    if (r[2][0] != '\0') {
+      Node fr = Translating(r[0], "en", {}, {r[2]});
+      fr.Set("title", Text(r[2]));
+      fr.Add("words", One(Text(r[2])));
+      ASSERT_EQ(GDEFSTOR_OK, SaveLangs(r[0], 1, {{"fr", &fr}}));
+    }
+  }
+  /* Shown in fr: p1 z, p2 c, p3 a. */
+  Q q;
+  for (const char * field : {"title", "alts", "words"}) {
+    GDEFSTOR_QuerySort s = By(q.Field(field));
+    if (field[0] != 't') {
+      s.key.flags = GDEFSTOR_QUERY_FIRST;
+    }
+    EXPECT_EQ(Ids({"p3", "p2", "p1"}, 3), Ask(store, kPage, nullptr, {s}, 0,
+        0, "fr")) << field;
+    EXPECT_EQ(Ids({"p2"}, 3), Ask(store, kPage, nullptr, {s}, 1, 1, "de fr"))
+        << field;
+    EXPECT_EQ(Ids({"p1", "p2", "p3"}, 3), Ask(store, kPage, nullptr, {s}, 0,
+        0, "de")) << field;
+  }
+}
+
+TEST_F(ModelFallback, APerLanguageListIsTakenWhole) {
+  ASSERT_EQ(GDEFSTOR_OK, Create(kPage, "p1"));
+  Node en;
+  en.Add("words", One(Text("w-en")));
+  for (const char * h : {"b1", "b2"}) {
+    Node & s = en.Add("steps");
+    s.Set("label", Text(h));
+    s.Add("notes", One(Text((std::string(h) + "-en").c_str())));
+  }
+  Node & block = en.Add("blocks");
+  block.Set("head", Text("h-en"));
+  block.Add("parts").Set("t", Text("t-en"));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("p1", 0, {{"en", &en}}));
+  Node fr = Translating("p1", "en", {}, {});
+  fr.Add("words", One(Text("w-fr")));
+  fr.kids["steps"][0].Add("notes", One(Text("b1-fr")));
+  Node & fb = fr.Add("blocks");
+  fb.Set("head", Text("h-fr"));
+  fb.Add("parts").Set("t", Text("t-fr"));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("p1", 1, {{"fr", &fr}}));
+  const char * const order = "fr-CA fr";
+  const Answer one = Ids({"p1"}, 1);
+  const Answer none = Ids({}, 0);
+  /* fr-CA never written: fr's lists, each holder choosing for itself. */
+  EXPECT_EQ(one, Has(order, "words", "w-fr"));
+  EXPECT_EQ(none, Has(order, "words", "w-en"));
+  EXPECT_EQ(one, Has(order, "steps.notes", "b1-fr"));
+  EXPECT_EQ(none, Has(order, "steps.notes", "b1-en"));
+  EXPECT_EQ(one, Has(order, "steps.notes", "b2-en"));
+  EXPECT_EQ(one, Has(order, "blocks.head", "h-fr"));
+  EXPECT_EQ(one, Has(order, "blocks.parts.t", "t-fr"));
+  EXPECT_EQ(none, Has(order, "blocks.parts.t", "t-en"));
+  EXPECT_EQ(one, Has(order, "blocks.parts.t", "t-en", GDEFSTOR_QUERY_SOURCE));
+  EXPECT_EQ(one, Has("de", "blocks.parts.t", "t-en"));
+  EXPECT_EQ(one, Has("en fr", "words", "w-en"));
+  /* fr-CA emptied: an empty list, not fr's. */
+  Change("p1", "fr-CA", [](Node &) {}, "words");
+  EXPECT_EQ(none, Has(order, "words", "w-fr"));
+  EXPECT_EQ(none, Has(order, "words", "w-en"));
+  EXPECT_EQ(one, Has(order, "words", "w-en", GDEFSTOR_QUERY_SOURCE));
+  Q q;
+  GDEFSTOR_QueryOperand words = q.Field("words");
+  words.flags = GDEFSTOR_QUERY_EMPTY_IF_NONE;
+  EXPECT_EQ(one, Ask(store, kPage, q.Cmp(GDEFSTOR_QUERY_EQ, words,
+      q.Values({Text("")})), {}, 0, 0, order));
+  EXPECT_EQ(one, Has(order, "blocks.head", "h-fr"));
+}
+
+TEST_F(ModelFallback, ASourceWithNoListHidesEveryOtherLanguagesList) {
+  ASSERT_EQ(GDEFSTOR_OK, Create(kPage, "p1"));
+  Node ca;
+  ca.Set("title", Text("ca"));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("p1", 0, {{"fr-CA", &ca}}));
+  Node fr;
+  fr.Set("title", Text("fr")).Set("summary", Text("only-fr"));
+  fr.Add("words", One(Text("a")));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("p1", 1, {{"fr", &fr}}));
+  const Answer one = Ids({"p1"}, 1);
+  const Answer none = Ids({}, 0);
+  EXPECT_EQ(none, Has("fr-CA fr", "words", "a"));
+  EXPECT_EQ(one, Has("fr-CA fr", "title", "ca"));
+  EXPECT_EQ(none, Has("fr-CA fr", "summary", "only-fr"));
+  /* A value the source lacks comes from a language before it. */
+  EXPECT_EQ(one, Has("fr fr-CA", "summary", "only-fr"));
+  EXPECT_EQ(one, Has("fr fr-CA", "words", "a"));
+  EXPECT_EQ(none, Has("de", "summary", "only-fr"));
+}
+
+/* A query takes a marker for the list, so every list with items has one: a
+ * tree of an unmarked list is refused as corrupt, and none is after a save, a
+ * translation, a draft applied, a revert or a change of subject. */
+TEST_F(ModelFallback, EveryListStaysMarked) {
+  ASSERT_EQ(GDEFSTOR_OK, Create(kPage, "p1"));
+  Node en;
+  en.Add("words", One(Text("w")));
+  Node & s = en.Add("steps");
+  s.Add("notes", One(Text("n")));
+  en.Add("blocks").Add("parts").Set("t", Text("t"));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("p1", 0, {{"en", &en}}));
+  Node fr = Translating("p1", "en", {}, {});
+  fr.Add("words", One(Text("w2")));
+  fr.kids["steps"][0].Add("notes", One(Text("n2")));
+  GDEFSTOR_Type * type = nullptr;
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_type_get(store, kTenant, 2, kPage,
+      std::strlen(kPage), &type));
+  GDEFSTOR_Tree * t = Build(fr);
+  uint8_t * j = nullptr;
+  size_t len = 0;
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_tree_to_json(type, t, &j, &len));
+  gdefstor_tree_free(t);
+  gdefstor_type_free(type);
+  GDEFSTOR_DraftTree d;
+  std::memset(&d, 0, sizeof d);
+  d.size = sizeof d;
+  d.language = "fr";
+  d.language_len = 2;
+  d.json = j;
+  d.json_len = len;
+  ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
+    return gdefstor_draft_put(w, nullptr, 0, "p1", 2, 1, kStamp, kStampLen,
+        &d, 1);
+  }));
+  gcu_allocator_free(nullptr, j);
+  GDEFSTOR_RevisionMeta m = Meta("u1", 8000);
+  ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
+    return gdefstor_draft_apply(w, "p1", 2, &m, nullptr);
+  }));
+  auto listed = [&](const char * order) {
+    EXPECT_EQ(Ids({"p1"}, 1), Has(order, "words",
+        order[0] == 'f' ? "w2" : "w")) << order;
+    EXPECT_EQ(Ids({"p1"}, 1), Has(order, "steps.notes",
+        order[0] == 'f' ? "n2" : "n")) << order;
+  };
+  listed("en");
+  listed("fr");
+  /* Revision 2 is the draft's; 3 removes fr and 4 brings it back. */
+  ASSERT_EQ(GDEFSTOR_OK, Remove("p1", 2, "fr"));
+  ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
+    return gdefstor_entity_revert(w, "p1", 2, 3, 2, &m, nullptr);
+  }));
+  listed("en");
+  listed("fr");
+  for (uint64_t r = 1; r <= Head("p1"); r++) {
+    Node n;
+    EXPECT_EQ(GDEFSTOR_OK, TreeIn("p1", "en", r, &n)) << r;
+  }
+  /* A change of subject writes a new version of the item and no other. */
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.owned", {F("names",
+      GDEFSTOR_FIELD_TEXT, GDEFSTOR_FIELD_MULTIPLE |
+          GDEFSTOR_FIELD_PER_LANGUAGE | GDEFSTOR_FIELD_PERSONAL)}));
+  ASSERT_EQ(GDEFSTOR_OK, Create("site.owned", "o1"));
+  Node own;
+  own.Add("names", One(Personal(GDEFSTOR_FIELD_TEXT, "sealed", "s1")));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("o1", 0, {{"en", &own}}));
+  Node held = In("o1", "en");
+  held.kids["names"][0].Set("", Personal(GDEFSTOR_FIELD_TEXT, "sealed", "s2"));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("o1", 1, {{"en", &held}}));
+  Node n;
+  EXPECT_EQ(GDEFSTOR_OK, TreeIn("o1", "en", 0, &n));
 }

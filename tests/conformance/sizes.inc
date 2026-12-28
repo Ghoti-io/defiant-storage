@@ -257,8 +257,8 @@ TEST_F(ModelBlind, EveryStructOfThePortIsAcceptedAtOnlyItsOwnSize) {
          GDEFSTOR_Query q;
          std::memset(&q, 0, sizeof q);
          q.size = size;
-         q.language = kLang;
-         q.language_len = kLangLen;
+         q.languages = &kOrder;
+         q.language_count = 1;
          GDEFSTOR_QueryResult * r = nullptr;
          GDEFSTOR_Result rc = gdefstor_entity_query(store, kTenant, 2, kPo,
              std::strlen(kPo), &q, &r);

@@ -70,6 +70,32 @@ const char * const kTenant = "t1";
 const char * const kLang = "en";
 const size_t kLangLen = 2;
 
+/* A query's fallback order from a space-separated list of tags: "" is the
+ * source alone. */
+struct Chain {
+  std::deque<std::string> tags;
+  std::vector<GDEFSTOR_QueryLanguage> v;
+  explicit Chain(const char * list) {
+    std::string s = list;
+    for (size_t at = 0; at < s.size();) {
+      size_t end = s.find(' ', at);
+      end = end == std::string::npos ? s.size() : end;
+      tags.push_back(s.substr(at, end - at));
+      v.push_back({tags.back().data(), tags.back().size()});
+      at = end + 1;
+    }
+  }
+  const GDEFSTOR_QueryLanguage * data() const {
+    return v.empty() ? nullptr : v.data();
+  }
+  size_t size() const {
+    return v.size();
+  }
+};
+
+/* The order of one language, kLang. */
+const GDEFSTOR_QueryLanguage kOrder = {kLang, 2};
+
 /* ---- values -------------------------------------------------------------- */
 
 inline GDEFSTOR_Value Text(const char * s) {
@@ -2019,8 +2045,9 @@ inline Answer Ask(GDEFSTOR_Store * store, const char * type,
   GDEFSTOR_Query q;
   std::memset(&q, 0, sizeof q);
   q.size = sizeof q;
-  q.language = lang;
-  q.language_len = std::strlen(lang);
+  Chain chain(lang);
+  q.languages = chain.data();
+  q.language_count = chain.size();
   q.where = where;
   q.sorts = sorts.empty() ? nullptr : sorts.data();
   q.sort_count = sorts.size();
@@ -2179,7 +2206,7 @@ TEST_F(ModelQuery, SortPageAndCount) {
       {By(q.Entity())}));
   uint64_t n = 0;
   ASSERT_EQ(GDEFSTOR_OK, gdefstor_entity_count(store, kTenant, 2, kPo,
-      std::strlen(kPo), kLang, kLangLen, q.Cmp(GDEFSTOR_QUERY_GT, q.Field("total"),
+      std::strlen(kPo), &kOrder, 1, q.Cmp(GDEFSTOR_QUERY_GT, q.Field("total"),
           q.Values({Decimal(0)})), &n));
   EXPECT_EQ(3u, n);
   /* A limit above the page cap is clamped to it. */
@@ -2223,7 +2250,7 @@ TEST_F(ModelQuery, TotalCountsMatchesNotScanned) {
   EXPECT_EQ(Ids({}, 1), Ask(store, kPo, w, {}, 1, 1));
   uint64_t n = 99;
   ASSERT_EQ(GDEFSTOR_OK, gdefstor_entity_count(store, kTenant, 2, kPo,
-      std::strlen(kPo), kLang, kLangLen, w, &n));
+      std::strlen(kPo), &kOrder, 1, w, &n));
   EXPECT_EQ(1u, n);
 }
 
@@ -2336,10 +2363,11 @@ TEST_F(ModelQuery, RefusesWhatItCannotAnswer) {
       q.Values({Text("x")}))).rc);
   EXPECT_EQ(I, Ask(store, "site.p", q.Cmp(GDEFSTOR_QUERY_EQ, q.Field("gone"),
       q.Values({Text("x")}))).rc);
-  /* A query that binds no language. */
+  /* A count of languages with no list of them. */
   GDEFSTOR_Query bad;
   std::memset(&bad, 0, sizeof bad);
   bad.size = sizeof bad;
+  bad.language_count = 1;
   GDEFSTOR_QueryResult * r = nullptr;
   EXPECT_EQ(I, gdefstor_entity_query(store, kTenant, 2, kPo, std::strlen(kPo),
       &bad, &r));
@@ -2543,7 +2571,7 @@ TEST_F(ModelQuery, RevisionWhoIsTheNewestRevisionsAuthor) {
       q.Op(GDEFSTOR_QUERY_TRUE, {}), {By(who)}));
 }
 
-TEST_F(ModelQuery, AnExistsReadsTheLanguageItNames) {
+TEST_F(ModelQuery, AnOperandFlaggedSourceReadsTheSourceWhateverTheOrder) {
   Q q;
   /* c1 has a French name too. */
   Node fr;
@@ -2554,31 +2582,44 @@ TEST_F(ModelQuery, AnExistsReadsTheLanguageItNames) {
     return gdefstor_entity_save(w, "c1", 2, 1, &m, "fr", 2, t, nullptr);
   }));
   gdefstor_tree_free(t);
-  auto named = [&](const char * name, const char * lang) {
-    GDEFSTOR_QueryNode * x = const_cast<GDEFSTOR_QueryNode *>(q.Op(
-        GDEFSTOR_QUERY_EXISTS, {q.Op(GDEFSTOR_QUERY_AND,
-            {q.Cmp(GDEFSTOR_QUERY_EQ, q.Entity(), q.Field("customer", true)),
-                q.Cmp(GDEFSTOR_QUERY_EQ, q.Field("name"),
-                    q.Values({Text(name)}))})}, "site.customer"));
-    if (lang != nullptr) {
-      x->exists_language = lang;
-      x->exists_language_len = std::strlen(lang);
-    }
-    return static_cast<const GDEFSTOR_QueryNode *>(x);
+  auto named = [&](const char * name, int flags) {
+    GDEFSTOR_QueryOperand o = q.Field("name");
+    o.flags |= flags;
+    return q.Op(GDEFSTOR_QUERY_EXISTS, {q.Op(GDEFSTOR_QUERY_AND,
+        {q.Cmp(GDEFSTOR_QUERY_EQ, q.Entity(), q.Field("customer", true)),
+            q.Cmp(GDEFSTOR_QUERY_EQ, o, q.Values({Text(name)}))})},
+        "site.customer");
   };
-  /* The orders are read in English, their customer's name in French. */
-  EXPECT_EQ(Ids({"po1", "po3"}, 2), Ask(store, kPo, named("Anne", "fr")));
-  EXPECT_EQ(Ids({}, 0), Ask(store, kPo, named("Anne", nullptr)));
-  EXPECT_EQ(Ids({"po1", "po3"}, 2), Ask(store, kPo, named("Ann", nullptr)));
-  EXPECT_EQ(Ids({}, 0), Ask(store, kPo, named("Ann", "fr")));
-  /* A language nobody has a tree in matches nothing, and a tag that is not
-   * one is refused. */
-  EXPECT_EQ(Ids({}, 0), Ask(store, kPo, named("Anne", "de")));
-  EXPECT_EQ(GDEFSTOR_ERR_INVALID, Ask(store, kPo, named("Anne", "e n")).rc);
+  const int S = GDEFSTOR_QUERY_SOURCE;
+  /* The list is read in French, the decision beside it in the source. */
+  EXPECT_EQ(Ids({"po1", "po3"}, 2),
+      Ask(store, kPo, named("Anne", 0), {}, 0, 0, "fr"));
+  EXPECT_EQ(Ids({}, 0), Ask(store, kPo, named("Anne", S), {}, 0, 0, "fr"));
+  EXPECT_EQ(Ids({"po1", "po3"}, 2),
+      Ask(store, kPo, named("Ann", S), {}, 0, 0, "fr"));
+  EXPECT_EQ(Ids({}, 0), Ask(store, kPo, named("Ann", 0), {}, 0, 0, "fr"));
+  /* One statement mixes them. */
+  EXPECT_EQ(Ids({"po1", "po3"}, 2), Ask(store, kPo, q.Op(GDEFSTOR_QUERY_AND,
+      {named("Anne", 0), named("Ann", S)}), {}, 0, 0, "fr"));
+  /* A language nobody has a tree in falls back to the source. */
+  EXPECT_EQ(Ids({"po1", "po3"}, 2),
+      Ask(store, kPo, named("Ann", 0), {}, 0, 0, "de"));
+  /* The flag is a field operand's alone. */
+  GDEFSTOR_QueryOperand entity = q.Entity();
+  entity.flags = S;
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, Ask(store, kPo, q.Cmp(GDEFSTOR_QUERY_EQ,
+      entity, q.Values({Ref("po1")}))).rc);
+  GDEFSTOR_QueryOperand values = q.Values({Text("x")});
+  values.flags = S;
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, Ask(store, kPo, q.Cmp(GDEFSTOR_QUERY_EQ,
+      q.Field("number"), values)).rc);
+  GDEFSTOR_QuerySort sort = By(q.Field("number"));
+  sort.key.flags = S;
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, Ask(store, kPo, nullptr, {sort}).rc);
   /* The order's customer is every language's: in French, though no order has
    * a tree in it, the same customers are named. */
   EXPECT_EQ(Ids({"po1", "po3"}, 2),
-      Ask(store, kPo, named("Anne", "fr"), {}, 0, 0, "fr"));
+      Ask(store, kPo, named("Anne", 0), {}, 0, 0, "fr"));
 }
 
 /* ---- derived data -------------------------------------------------------- */
@@ -2985,7 +3026,7 @@ TEST_F(ModelBlind, EqualityMatchesOnlyTheCurrentVersion) {
   uint64_t n = 9;
   Q q;
   ASSERT_EQ(GDEFSTOR_OK, gdefstor_entity_count(store, kTenant, 2, kMember,
-      std::strlen(kMember), kLang, kLangLen, q.Cmp(GDEFSTOR_QUERY_BLIND, q.Field("name"),
+      std::strlen(kMember), &kOrder, 1, q.Cmp(GDEFSTOR_QUERY_BLIND, q.Field("name"),
           q.Mac(MacOf("ann"))), &n));
   EXPECT_EQ(0u, n);
   /* The history lookup finds it, with the revisions that held it. */
@@ -4274,8 +4315,8 @@ inline GDEFSTOR_Result OomScenario(const GDEFSTOR_Allocator * alloc) {
     GDEFSTOR_Query query;
     std::memset(&query, 0, sizeof query);
     query.size = sizeof query;
-    query.language = kLang;
-    query.language_len = kLangLen;
+    query.languages = &kOrder;
+    query.language_count = 1;
     query.where = q.Op(GDEFSTOR_QUERY_AND, {q.Op(GDEFSTOR_QUERY_EXISTS,
         {q.Cmp(GDEFSTOR_QUERY_EQ, q.Entity(), q.Field("customer", true))},
         "site.customer"), q.Cmp(GDEFSTOR_QUERY_EQ, q.Field("lines.sku"),
@@ -4394,8 +4435,8 @@ inline GDEFSTOR_Result BlindOomScenario(const GDEFSTOR_Allocator * alloc) {
     GDEFSTOR_Query query;
     std::memset(&query, 0, sizeof query);
     query.size = sizeof query;
-    query.language = kLang;
-    query.language_len = kLangLen;
+    query.languages = &kOrder;
+    query.language_count = 1;
     query.where = q.Op(GDEFSTOR_QUERY_OR, {q.Cmp(GDEFSTOR_QUERY_BLIND,
         q.Field("name"), q.Mac(ann)), q.Cmp(GDEFSTOR_QUERY_BLIND,
             q.Field("contacts.emails"), q.Mac(ann))});
@@ -4406,7 +4447,7 @@ inline GDEFSTOR_Result BlindOomScenario(const GDEFSTOR_Allocator * alloc) {
     uint64_t n = 0;
     if (rc == GDEFSTOR_OK) {
       rc = gdefstor_entity_count(store, kTenant, 2, kMember,
-          std::strlen(kMember), kLang, kLangLen, query.where, &n);
+          std::strlen(kMember), &kOrder, 1, query.where, &n);
     }
   }
   if (rc == GDEFSTOR_OK) {
@@ -5262,7 +5303,7 @@ class Sweep {
     if (where != nullptr) {
       uint64_t n = 0;
       EXPECT_EQ(GDEFSTOR_OK, gdefstor_entity_count(store_, kTenant, 2,
-          type_.data(), type_.size(), kLang, kLangLen, where, &n));
+          type_.data(), type_.size(), &kOrder, 1, where, &n));
       EXPECT_EQ(want.total, n) << "seed " << seed_;
     }
     queries_ += 1;

@@ -54,15 +54,29 @@
  *
  * ## Languages
  *
- * A query binds **one language** (GDEFSTOR_Query::language, required): every
- * FIELD operand and every FIELD sort key in it, inside an EXISTS too, reads
- * the current items of that language's tree and of no other, so two
- * conditions on one entity are always about the same language. An entity
- * with no tree in that language is still an entity of the type: it reads as
- * one whose every field is absent, so no comparison of a field matches it
- * (a NOT around one does, as for an absent value) and it sorts as no value.
- * META and ENTITY operands are the entity's and read the same in every
- * language.
+ * A query binds **one fallback order of languages**
+ * (GDEFSTOR_Query::languages, most wanted first, at most
+ * ::GDEFSTOR_QUERY_MAX_LANGUAGES), and every FIELD operand, BLIND operand and
+ * FIELD sort key in it, inside an EXISTS too, reads what that order shows of
+ * each entity. Every entity's own source language (model.h) comes last,
+ * without being named, and an order of no languages reads the source alone.
+ * **The source stops the order:** an entity whose source is in it is read
+ * from no language after it.
+ *
+ * - A **shared** field is its one value.
+ * - A **translatable** value is, item by item, the translation of the first
+ *   language of the order that has a value, else the source's value.
+ * - A **per-language** list is taken whole from the first language of the
+ *   order that has a list there, empty or not, else the source's list. Each
+ *   item of a shared list around it chooses for its own list, and everything
+ *   under a chosen list is that language's.
+ *
+ * So one condition may match a translated value of one item and the source's
+ * value of the next, and a value the order hides matches nothing. An operand
+ * flagged ::GDEFSTOR_QUERY_SOURCE reads the source alone, whatever the
+ * order: a decision that must not depend on the reader's language is made
+ * with it, beside conditions that read the order, in one statement. META and
+ * ENTITY operands are the entity's and read alike in every language.
  *
  * ## A semi-join
  *
@@ -71,10 +85,7 @@
  * ::GDEFSTOR_QUERY_OUTER reads the entity EXISTS is decided for, so the child
  * can say "the other entity's field equals this one's". An EXISTS inside an
  * EXISTS is refused, and so is an OUTER operand outside one. A relation read
- * as a condition is one of these. An EXISTS may name the language its other
- * type is read in (GDEFSTOR_QueryNode::exists_language): its FIELD operands
- * then read that language's items, and its OUTER operands the query's. With
- * none it is the query's language, as everywhere else.
+ * as a condition is one of these.
  *
  * ## Order and pages
  *
@@ -88,11 +99,12 @@
  *
  * ## Flags
  *
- * Three flags read an operand or a sort key the way a caller whose own values
+ * ::GDEFSTOR_QUERY_SOURCE, on a FIELD operand (a BLIND node's included),
+ * reads the source language ("Languages"). Three more flags read an operand or a sort key the way a caller whose own values
  * are texts reads them (core's conditions are), and are refused anywhere else:
  *
  * - ::GDEFSTOR_QUERY_EMPTY_IF_NONE on a FIELD operand of a TEXT or REFERENCE
- *   field: when no current item of the query's language has a value, the
+ *   field: when no item the operand reads has a value, the
  *   operand is the single empty text instead of the empty set, so `= ""`
  *   holds on the entity and `!= ""` does not. On a sort key of such a field,
  *   no value sorts as the empty text, tied with it.
@@ -109,11 +121,11 @@
  * matched only by ::GDEFSTOR_QUERY_BLIND, blind-index equality: the left
  * operand a FIELD naming an active personal scalar field (no OUTER), the
  * right a ::GDEFSTOR_QUERY_CONST of exactly one text of
- * ::GDEFSTOR_BLIND_MAC_BYTES bytes. It holds when some current item of the
- * field's group, in the query's language, has a value whose current version
- * has a blind row with that MAC (gdefstor_tree_set_blind()), so "some item
- * matches" for multiples and groups, and an older version's MAC does not
- * match. It composes with every other node, inside an EXISTS too. A personal
+ * ::GDEFSTOR_BLIND_MAC_BYTES bytes. It holds when some item the left operand
+ * reads ("Languages") has a value whose current version has a blind row with
+ * that MAC (gdefstor_tree_set_blind()), so "some item matches" for multiples
+ * and groups, and neither an older version's MAC nor a hidden language's
+ * matches. It composes with every other node, inside an EXISTS too. A personal
  * field is never a sort key and never compared by range. On a store whose
  * backend has no blind table the node is ::GDEFSTOR_ERR_UNSUPPORTED.
  *
@@ -153,6 +165,8 @@ extern "C" {
 #define GDEFSTOR_QUERY_MAX_TEXT_BYTES 65536
 /** Sort keys. */
 #define GDEFSTOR_QUERY_MAX_SORTS 4
+/** Languages in a query's fallback order, the source not counted. */
+#define GDEFSTOR_QUERY_MAX_LANGUAGES 8
 /** The largest page. A larger limit is clamped to this. */
 #define GDEFSTOR_QUERY_LIMIT_MAX 1000
 
@@ -167,12 +181,21 @@ extern "C" {
 /** A sort key's flag: a root MULTIPLE scalar field, sorted by its first
  * item's value ("Flags"). */
 #define GDEFSTOR_QUERY_FIRST 8
+/** An operand's flag: a FIELD (or BLIND) operand reads each entity's source
+ * language, not the query's order ("Languages"). */
+#define GDEFSTOR_QUERY_SOURCE 16
 
 /** One text. Borrowed for the call that takes it. */
 typedef struct GDEFSTOR_QueryText {
   const uint8_t * bytes; ///< May be NULL when @ref len is 0.
   size_t len;            ///< Length of @ref bytes.
 } GDEFSTOR_QueryText;
+
+/** One language of a query's fallback order. Borrowed for the call. */
+typedef struct GDEFSTOR_QueryLanguage {
+  const char * tag; ///< A language tag (model.h).
+  size_t len;       ///< Its length.
+} GDEFSTOR_QueryLanguage;
 
 /** What an operand is. */
 typedef enum GDEFSTOR_QueryKind {
@@ -239,10 +262,6 @@ typedef struct GDEFSTOR_QueryNode {
   size_t child_count;                       ///< How many children.
   const char * exists_type;                 ///< EXISTS: the other declared type.
   size_t exists_type_len;                   ///< Length of @ref exists_type.
-  /** EXISTS: the language the other type's FIELD operands read (a language
-   * tag), or NULL for the query's. OUTER operands always read the query's. */
-  const char * exists_language;
-  size_t exists_language_len;               ///< Its length.
 } GDEFSTOR_QueryNode;
 
 /** One sort key. */
@@ -259,10 +278,11 @@ typedef struct GDEFSTOR_Query {
   size_t sort_count;                      ///< How many.
   uint64_t offset;                        ///< Matches skipped.
   uint64_t limit;                         ///< Rows returned, 0 for all.
-  /** The one language every field operand and sort key reads (a language
-   * tag, model.h). Required. */
-  const char * language;
-  size_t language_len;                    ///< Its length.
+  /** The fallback order every field operand and sort key reads, most wanted
+   * first ("Languages"), or NULL with @ref language_count 0 for each entity's
+   * source alone. */
+  const GDEFSTOR_QueryLanguage * languages;
+  size_t language_count; ///< At most ::GDEFSTOR_QUERY_MAX_LANGUAGES.
 } GDEFSTOR_Query;
 
 /** The rows of a query. Opaque. */
@@ -303,13 +323,14 @@ GDEFSTOR_API GDEFSTOR_Result gdefstor_entity_query(GDEFSTOR_Store * store,
 
 /**
  * @brief Count the current entities of one declared type that match, with
- * the predicate's fields read in @p language.
+ * the predicate's fields read by the fallback order @p languages
+ * (GDEFSTOR_Query::languages).
  *
  * The same predicate and refusals as gdefstor_entity_query().
  */
 GDEFSTOR_API GDEFSTOR_Result gdefstor_entity_count(GDEFSTOR_Store * store,
     const char * tenant, size_t tenant_len, const char * type, size_t type_len,
-    const char * language, size_t language_len,
+    const GDEFSTOR_QueryLanguage * languages, size_t language_count,
     const GDEFSTOR_QueryNode * where, uint64_t * out_count);
 
 #ifdef __cplusplus

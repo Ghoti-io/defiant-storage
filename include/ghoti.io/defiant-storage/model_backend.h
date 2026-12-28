@@ -320,7 +320,7 @@ typedef struct GDEFSTOR_ModelHits {
  * current items of every language, and, when the visitor's `blind` is set,
  * its blind rows, and, when the visitor's `revision` is set, its newest
  * revision row, none for an entity with no revision), for the reference
- * engine, which keeps those of the query's language. */
+ * engine, which composes them as the query's fallback order says. */
 typedef GDEFSTOR_Result (*GDEFSTOR_ModelScanFn)(void * ctx, const char * type,
     size_t type_len, const GDEFSTOR_ModelVisitor * visitor);
 

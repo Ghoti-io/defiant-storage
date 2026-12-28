@@ -1459,3 +1459,45 @@ TEST_F(ModelSnapshot, ATranslationRowWithoutItsBaseIsRefused) {
       snapshot_fixture::Import(copy, kTenant, ZipOf(members), &why))
       << why;
 }
+
+/* A query that falls back takes a list's marker for the list, so an archive
+ * with an item of a per-language list and no marker for it, the source's or a
+ * translation's, is refused. */
+TEST_F(ModelSnapshot, AListItemWithoutItsMarkerIsRefused) {
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.words", {F("words",
+      GDEFSTOR_FIELD_TEXT,
+      GDEFSTOR_FIELD_MULTIPLE | GDEFSTOR_FIELD_PER_LANGUAGE)}));
+  ASSERT_EQ(GDEFSTOR_OK, Create("site.words", "w1"));
+  Node en;
+  en.Add("words", One(Text("a")));
+  ASSERT_EQ(GDEFSTOR_OK, SaveTreeAs(store, "w1", 0, "en", Build(en)));
+  Node fr;
+  fr.Add("words", One(Text("b")));
+  ASSERT_EQ(GDEFSTOR_OK, SaveTreeAs(store, "w1", 1, "fr", Build(fr)));
+  const auto members = ZipMembers(snapshot_fixture::Export(store, kTenant));
+  const std::string marker = "\"words\":true";
+  std::string why;
+  int cases = 0;
+  for (int skip = 0; skip < 2; skip++) {
+    auto out = members;
+    int seen = 0;
+    for (auto & m : out) {
+      for (size_t at = m.second.find(marker); at != std::string::npos;
+           at = m.second.find(marker, at + 1)) {
+        if (seen++ == skip) {
+          m.second.erase(at, marker.size());
+          cases++;
+          break;
+        }
+      }
+      if (seen > skip) {
+        break;
+      }
+    }
+    EXPECT_EQ(GDEFSTOR_ERR_CORRUPT,
+        snapshot_fixture::Import(copy, kTenant, ZipOf(out), &why)) << skip;
+  }
+  EXPECT_EQ(2, cases);
+  EXPECT_EQ(GDEFSTOR_OK,
+      snapshot_fixture::Import(copy, kTenant, ZipOf(members), &why)) << why;
+}

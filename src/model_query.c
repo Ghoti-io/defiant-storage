@@ -176,8 +176,10 @@ static GDEFSTOR_Result check_operand(const Check * c,
   const GDEFSTOR_Type * t = outer ? c->outer : here;
   GDEFSTOR_Result rc;
   if ((o->flags & ~(GDEFSTOR_QUERY_OUTER | GDEFSTOR_QUERY_EMPTY_IF_NONE |
-           GDEFSTOR_QUERY_AS_TEXT)) != 0 ||
-      (outer && !in_exists)) {
+           GDEFSTOR_QUERY_AS_TEXT | GDEFSTOR_QUERY_SOURCE)) != 0 ||
+      (outer && !in_exists) ||
+      ((o->flags & GDEFSTOR_QUERY_SOURCE) != 0 &&
+          o->kind != GDEFSTOR_QUERY_FIELD)) {
     return GDEFSTOR_ERR_INVALID;
   }
   rc = operand_class(o, t, outer, out);
@@ -255,11 +257,7 @@ static GDEFSTOR_Result check_node(Check * c, const GDEFSTOR_QueryNode * n,
   case GDEFSTOR_QUERY_EXISTS: {
     GDEFSTOR_Type * inner = NULL;
     if (in_exists || n->child_count != 1 || n->children == NULL ||
-        n->exists_type == NULL ||
-        (n->exists_language == NULL ? n->exists_language_len != 0
-                                    : !gdefstor_model_lang_ok(
-                                          n->exists_language,
-                                          n->exists_language_len))) {
+        n->exists_type == NULL) {
       return GDEFSTOR_ERR_INVALID;
     }
     rc = gdefstor_model_type_load(c->store, NULL, c->tenant, c->tenant_len,
@@ -322,7 +320,7 @@ static GDEFSTOR_Result check_node(Check * c, const GDEFSTOR_QueryNode * n,
     const GDEFSTOR_MField * f;
     size_t fi;
     if (n->child_count != 0 || l->kind != GDEFSTOR_QUERY_FIELD ||
-        l->flags != 0 || r->kind != GDEFSTOR_QUERY_CONST || r->flags != 0 ||
+        (l->flags & ~GDEFSTOR_QUERY_SOURCE) != 0 || r->kind != GDEFSTOR_QUERY_CONST || r->flags != 0 ||
         r->text_count != 1 || r->texts == NULL || r->texts[0].bytes == NULL ||
         r->texts[0].len != GDEFSTOR_BLIND_MAC_BYTES || l->field == NULL ||
         l->field_len == 0 ||
@@ -398,10 +396,17 @@ static GDEFSTOR_Result run(GDEFSTOR_Store * store, const char * tenant,
   if (q->sort_count > GDEFSTOR_QUERY_MAX_SORTS) {
     return GDEFSTOR_ERR_LIMIT;
   }
+  if (q->language_count > GDEFSTOR_QUERY_MAX_LANGUAGES) {
+    return GDEFSTOR_ERR_LIMIT;
+  }
   if ((q->sorts == NULL && q->sort_count != 0) ||
-      !gdefstor_model_lang_ok(q->language, q->language_len)) {
-    /* One language, always: every field in the query reads it. */
+      (q->languages == NULL && q->language_count != 0)) {
     return GDEFSTOR_ERR_INVALID;
+  }
+  for (i = 0; i < q->language_count; i++) {
+    if (!gdefstor_model_lang_ok(q->languages[i].tag, q->languages[i].len)) {
+      return GDEFSTOR_ERR_INVALID;
+    }
   }
   rc = gdefstor_model_type_load(store, NULL, tenant, tenant_len, type,
       type_len, &outer);
@@ -467,7 +472,7 @@ GDEFSTOR_Result gdefstor_entity_query(GDEFSTOR_Store * store,
 
 GDEFSTOR_Result gdefstor_entity_count(GDEFSTOR_Store * store,
     const char * tenant, size_t tenant_len, const char * type, size_t type_len,
-    const char * language, size_t language_len,
+    const GDEFSTOR_QueryLanguage * languages, size_t language_count,
     const GDEFSTOR_QueryNode * where, uint64_t * out_count) {
   GDEFSTOR_Query q;
   GDEFSTOR_ModelHits hits;
@@ -478,8 +483,8 @@ GDEFSTOR_Result gdefstor_entity_count(GDEFSTOR_Store * store,
   memset(&q, 0, sizeof q);
   q.size = sizeof q;
   q.where = where;
-  q.language = language;
-  q.language_len = language_len;
+  q.languages = languages;
+  q.language_count = language_count;
   rc = run(store, tenant, tenant_len, type, type_len, &q, 1, &hits);
   if (rc != GDEFSTOR_OK) {
     return rc;
@@ -531,6 +536,20 @@ typedef struct SBlind {
   size_t lang_len;
 } SBlind;
 
+/* What a query reads of an entity: the items a fallback order shows, one row
+ * an item, and the blind rows of the values shown. The values' bytes are the
+ * snapshot's; a view owns its arrays only. */
+typedef struct View {
+  SItem * items;
+  size_t nitems;
+  SBlind * blinds;
+  size_t nblinds;
+} View;
+
+/* The views of a snapshot: the query's order, and (only when an operand asks)
+ * the source alone. */
+enum { VIEW_ORDER = 0, VIEW_SOURCE = 1, VIEWS = 2 };
+
 typedef struct Snap {
   uint64_t row;
   char * pid;
@@ -552,6 +571,7 @@ typedef struct Snap {
   SBlind * blinds; /* read only when the query has a blind node */
   size_t nblinds;
   size_t capblinds;
+  View view[VIEWS];
 } Snap;
 
 typedef struct Hit {
@@ -576,8 +596,7 @@ typedef struct Engine {
   size_t exists_at;   /* the EXISTS being evaluated, depth first */
   const GDEFSTOR_QueryNode ** exists; /* the EXISTS nodes, depth first */
   size_t nexists;
-  const char * scan_lang; /* the language the type being scanned is read in */
-  size_t scan_lang_len;
+  int wants_source; /* some operand reads the source */
   const GDEFSTOR_Type * scanned; /* the type being scanned */
   /* collecting */
   Snap cur;
@@ -591,9 +610,22 @@ typedef struct Engine {
   GDEFSTOR_Result rc;
 } Engine;
 
+static void view_release(const GDEFSTOR_Allocator * alloc, View * v) {
+  size_t i;
+  for (i = 0; i < v->nitems; i++) {
+    gcu_allocator_free(alloc, v->items[i].vals);
+  }
+  gcu_allocator_free(alloc, v->items);
+  gcu_allocator_free(alloc, v->blinds);
+  memset(v, 0, sizeof *v);
+}
+
 static void snap_release(const GDEFSTOR_Allocator * alloc, Snap * s) {
   size_t i;
   size_t k;
+  for (i = 0; i < VIEWS; i++) {
+    view_release(alloc, &s->view[i]);
+  }
   for (i = 0; i < s->nitems; i++) {
     for (k = 0; k < s->items[i].nvals; k++) {
       gdefstor_model_value_clear(alloc, &s->items[i].vals[k]);
@@ -643,12 +675,15 @@ static GDEFSTOR_Result operand_set(Engine * e, const GDEFSTOR_QueryOperand * o,
     Set * out) {
   const Snap * s = snap;
   const GDEFSTOR_Type * t = here;
+  const View * view;
   size_t i;
   memset(out, 0, sizeof *out);
   if ((o->flags & GDEFSTOR_QUERY_OUTER) != 0) {
     s = outer;
     t = e->plan->type;
   }
+  view = &s->view[(o->flags & GDEFSTOR_QUERY_SOURCE) != 0 ? VIEW_SOURCE
+                                                          : VIEW_ORDER];
   switch (o->kind) {
   case GDEFSTOR_QUERY_VALUES:
     for (i = 0; i < o->value_count; i++) {
@@ -673,8 +708,8 @@ static GDEFSTOR_Result operand_set(Engine * e, const GDEFSTOR_QueryOperand * o,
       col = t->f[fi].column;
     }
     /* Every current item of the field's group is on the path: some item. */
-    for (i = 0; i < s->nitems; i++) {
-      const SItem * it = &s->items[i];
+    for (i = 0; i < view->nitems; i++) {
+      const SItem * it = &view->items[i];
       if (it->group == group && col < it->nvals && it->vals[col].type != 0) {
         GDEFSTOR_Result rc = set_add(e, out, &it->vals[col]);
         if (rc != GDEFSTOR_OK) {
@@ -765,6 +800,9 @@ static GDEFSTOR_Result eval(Engine * e, const GDEFSTOR_QueryNode * n,
 static GDEFSTOR_Result eval_blind(const GDEFSTOR_QueryNode * n,
     const GDEFSTOR_Type * here, const Snap * snap, int * out) {
   const uint8_t * mac = n->right.texts[0].bytes;
+  const View * view = &snap->view[(n->left.flags & GDEFSTOR_QUERY_SOURCE) != 0
+                                      ? VIEW_SOURCE
+                                      : VIEW_ORDER];
   const GDEFSTOR_MField * f;
   uint32_t group;
   uint32_t col;
@@ -784,13 +822,13 @@ static GDEFSTOR_Result eval_blind(const GDEFSTOR_QueryNode * n,
     group = f->in_group;
     col = f->column;
   }
-  for (i = 0; i < snap->nitems && !*out; i++) {
-    const SItem * it = &snap->items[i];
+  for (i = 0; i < view->nitems && !*out; i++) {
+    const SItem * it = &view->items[i];
     if (it->group != group || col >= it->nvals || it->vals[col].type == 0) {
       continue;
     }
-    for (k = 0; k < snap->nblinds; k++) {
-      const SBlind * b = &snap->blinds[k];
+    for (k = 0; k < view->nblinds; k++) {
+      const SBlind * b = &view->blinds[k];
       if (b->item == it->item && b->from == it->from && b->field == f->id &&
           memcmp(b->mac, mac, GDEFSTOR_BLIND_MAC_BYTES) == 0) {
         *out = 1;
@@ -953,12 +991,13 @@ static GDEFSTOR_Result first_value(Engine * e, const GDEFSTOR_QueryOperand * o,
   const SItem * best = NULL;
   size_t fi;
   size_t i;
+  const View * view = &s->view[VIEW_ORDER];
   memset(out, 0, sizeof *out);
   if (gdefstor_type_find(t, o->field, o->field_len, &fi) != GDEFSTOR_OK) {
     return GDEFSTOR_ERR_INTERNAL;
   }
-  for (i = 0; i < s->nitems; i++) {
-    const SItem * it = &s->items[i];
+  for (i = 0; i < view->nitems; i++) {
+    const SItem * it = &view->items[i];
     if (it->group != t->f[fi].group || it->nvals == 0 ||
         it->vals[0].type == 0) {
       continue;
@@ -1051,8 +1090,8 @@ static GDEFSTOR_Result decide(Engine * e, const Snap * s) {
   return rc;
 }
 
-static int in_language(const Engine * e, const char * lang, size_t len) {
-  return len == e->scan_lang_len && memcmp(lang, e->scan_lang, len) == 0;
+static int same_lang(const char * a, size_t an, const char * b, size_t bn) {
+  return an == bn && (an == 0 || memcmp(a, b, an) == 0);
 }
 
 static int snap_item_cmp(const void * ctx, size_t a, size_t b) {
@@ -1064,10 +1103,9 @@ static int snap_item_cmp(const void * ctx, size_t a, size_t b) {
       v[b].lang_len);
 }
 
-/* The index in @p s of the row of @p item: its translation in the query's
- * language (@p translation) or else the '' row or list item; or NONE. */
-static size_t snap_row(const Engine * e, const Snap * s, const size_t * idx,
-    uint64_t item, int translation) {
+/* The row of @p item in @p lang (length 0: the '' row), or NULL. */
+static const SItem * snap_row(const Snap * s, const size_t * idx,
+    uint64_t item, const char * lang, size_t lang_len) {
   size_t lo = 0;
   size_t hi = s->nitems;
   while (lo < hi) {
@@ -1080,16 +1118,11 @@ static size_t snap_row(const Engine * e, const Snap * s, const size_t * idx,
   }
   for (; lo < s->nitems && s->items[idx[lo]].item == item; lo++) {
     const SItem * it = &s->items[idx[lo]];
-    if (gdefstor_model_group_localized(e->scanned, it->group)) {
-      if (!translation && in_language(e, it->lang, it->lang_len)) {
-        return idx[lo];
-      }
-    } else if (translation ? in_language(e, it->lang, it->lang_len)
-                           : it->lang_len == 0) {
-      return idx[lo];
+    if (same_lang(it->lang, it->lang_len, lang, lang_len)) {
+      return it;
     }
   }
-  return GDEFSTOR_NONE;
+  return NULL;
 }
 
 static const GDEFSTOR_MField * field_by_id(const GDEFSTOR_Type * t,
@@ -1103,19 +1136,177 @@ static const GDEFSTOR_MField * field_by_id(const GDEFSTOR_Type * t,
   return NULL;
 }
 
+/* One entity being read by one fallback order: @p n languages, those before
+ * its source (which stops the order). */
+typedef struct Reading {
+  const GDEFSTOR_Type * t;
+  const Snap * s;
+  const size_t * idx; /* the rows by item, then language */
+  const GDEFSTOR_QueryLanguage * order;
+  size_t n;
+} Reading;
+
+/* The row that holds column @p c of the shared item @p base: a translatable
+ * value's is the translation of the first language that has one. */
+static const SItem * holder(const Reading * r, const SItem * base,
+    uint32_t c) {
+  const GDEFSTOR_MField * f =
+      &r->t->f[r->t->col_field[r->t->col_base[base->group] + c]];
+  size_t k;
+  if (gdefstor_model_marker(f, base->group) ||
+      (f->flags & GDEFSTOR_FIELD_TRANSLATABLE) == 0) {
+    return base;
+  }
+  for (k = 0; k < r->n; k++) {
+    const SItem * tr = snap_row(r->s, r->idx, base->item, r->order[k].tag,
+        r->order[k].len);
+    if (tr != NULL && c < tr->nvals && tr->vals[c].type != 0) {
+      return tr;
+    }
+  }
+  return base;
+}
+
+/* Whether an item of a per-language list is in the list shown: climb to the
+ * item of the outermost such list, whose holder is a shared item, and take the
+ * first language that marks a list on it, else the source. */
+static int list_shown(const Reading * r, const SItem * it) {
+  const GDEFSTOR_Type * t = r->t;
+  const SItem * cur = it;
+  size_t k;
+  while (cur != NULL) {
+    size_t owner = t->group_owner[cur->group];
+    size_t top = GDEFSTOR_NONE;
+    size_t f;
+    for (f = owner; f != GDEFSTOR_NONE; f = t->f[f].parent) {
+      if ((t->f[f].flags & GDEFSTOR_FIELD_PER_LANGUAGE) != 0) {
+        top = f;
+      }
+    }
+    if (top != owner) {
+      cur = snap_row(r->s, r->idx, cur->parent, cur->lang, cur->lang_len);
+      continue;
+    }
+    for (k = 0; k < r->n; k++) {
+      const SItem * tr = snap_row(r->s, r->idx, cur->parent, r->order[k].tag,
+          r->order[k].len);
+      uint32_t m = t->f[top].marker;
+      if (tr != NULL && m < tr->nvals && tr->vals[m].type != 0) {
+        return same_lang(it->lang, it->lang_len, r->order[k].tag,
+            r->order[k].len);
+      }
+    }
+    return same_lang(it->lang, it->lang_len, r->s->source, r->s->source_len);
+  }
+  return 0;
+}
+
 /*
- * Make an entity's rows the query's language's values of it: a shared value
- * from the '' row whatever the language; a translatable one from the
- * language's translation, or from the '' row when the language is the source,
- * and otherwise none; a per-language item from the language's own list. A
- * blind row is kept when it indexes the version that holds the value shown.
+ * What a fallback order shows of an entity: each shared item with its shared
+ * values and, value by value, the translatable ones of the first language
+ * that has them (else the '' row's, the source's); and each per-language list
+ * whole. A blind row is kept when it indexes the version that holds the value
+ * shown.
  */
+static GDEFSTOR_Result view_build(Engine * e, const Snap * s,
+    const size_t * idx, const GDEFSTOR_QueryLanguage * order, size_t n,
+    View * v) {
+  const GDEFSTOR_Type * t = e->scanned;
+  Reading r;
+  size_t i;
+  r.t = t;
+  r.s = s;
+  r.idx = idx;
+  r.order = order;
+  r.n = 0;
+  while (r.n < n && !same_lang(order[r.n].tag, order[r.n].len, s->source,
+                        s->source_len)) {
+    r.n += 1;
+  }
+  if (s->nitems > 0) {
+    v->items = (SItem *)gdefstor_mem0(e->alloc, s->nitems * sizeof *v->items);
+    if (v->items == NULL) {
+      return GDEFSTOR_ERR_OOM;
+    }
+  }
+  for (i = 0; i < s->nitems; i++) {
+    const SItem * it = &s->items[i];
+    int localized = gdefstor_model_group_localized(t, it->group);
+    SItem * o;
+    uint32_t ncols;
+    uint32_t c;
+    if (localized ? !list_shown(&r, it) : it->lang_len != 0) {
+      continue;
+    }
+    ncols = t->group_ncols[it->group];
+    o = &v->items[v->nitems];
+    *o = *it;
+    o->vals = NULL;
+    o->nvals = 0;
+    if (ncols > 0) {
+      o->vals = (GDEFSTOR_Value *)gdefstor_mem0(e->alloc,
+          ncols * sizeof *o->vals);
+      if (o->vals == NULL) {
+        return GDEFSTOR_ERR_OOM;
+      }
+    }
+    o->nvals = ncols;
+    v->nitems += 1;
+    for (c = 0; c < ncols; c++) {
+      const SItem * from = localized ? it : holder(&r, it, c);
+      if (c < from->nvals) {
+        o->vals[c] = from->vals[c];
+      }
+    }
+  }
+  if (s->nblinds > 0) {
+    v->blinds = (SBlind *)gdefstor_mem(e->alloc,
+        s->nblinds * sizeof *v->blinds);
+    if (v->blinds == NULL) {
+      return GDEFSTOR_ERR_OOM;
+    }
+  }
+  for (i = 0; i < s->nblinds; i++) {
+    const SBlind * b = &s->blinds[i];
+    const GDEFSTOR_MField * f = field_by_id(t, b->field);
+    const SItem * shown;
+    const SItem * held;
+    uint32_t col;
+    if (f == NULL) {
+      continue;
+    }
+    shown = snap_row(s, idx, b->item, "", 0);
+    if (shown == NULL) {
+      /* An item of a per-language list: its own language's row. */
+      shown = snap_row(s, idx, b->item, b->lang, b->lang_len);
+      if (shown == NULL ||
+          !gdefstor_model_group_localized(t, shown->group) ||
+          !list_shown(&r, shown)) {
+        continue;
+      }
+      held = shown;
+    } else {
+      col = (f->flags & GDEFSTOR_FIELD_MULTIPLE) != 0 ? 0 : f->column;
+      if (col >= t->group_ncols[shown->group]) {
+        continue;
+      }
+      held = holder(&r, shown, col);
+    }
+    if (held->from == b->from &&
+        same_lang(held->lang, held->lang_len, b->lang, b->lang_len)) {
+      SBlind kept = *b;
+      kept.from = shown->from;
+      v->blinds[v->nblinds++] = kept;
+    }
+  }
+  return GDEFSTOR_OK;
+}
+
+/* Build the views the query reads of a complete snapshot. */
 static GDEFSTOR_Result compose(Engine * e, Snap * s) {
   const GDEFSTOR_Type * t = e->scanned;
-  int source = in_language(e, s->source, s->source_len);
   size_t * idx = NULL;
   size_t i;
-  size_t k = 0;
   GDEFSTOR_Result rc;
   for (i = 0; i < s->nitems; i++) {
     if (s->items[i].group >= t->next_group ||
@@ -1127,87 +1318,13 @@ static GDEFSTOR_Result compose(Engine * e, Snap * s) {
   if (rc != GDEFSTOR_OK) {
     return rc;
   }
-  for (i = 0; i < s->nblinds; i++) {
-    const SBlind * b = &s->blinds[i];
-    const GDEFSTOR_MField * f = field_by_id(t, b->field);
-    size_t shown = snap_row(e, s, idx, b->item, 0);
-    size_t held = shown;
-    if (f == NULL || shown == GDEFSTOR_NONE) {
-      continue;
-    }
-    if (!source && !gdefstor_model_group_localized(t, s->items[shown].group) &&
-        (f->flags & GDEFSTOR_FIELD_TRANSLATABLE) != 0) {
-      held = snap_row(e, s, idx, b->item, 1);
-    }
-    if (held != GDEFSTOR_NONE && s->items[held].from == b->from &&
-        gdefstor_model_lang_cmp(s->items[held].lang, s->items[held].lang_len,
-            b->lang, b->lang_len) == 0) {
-      SBlind kept = *b;
-      kept.from = s->items[shown].from;
-      s->blinds[k++] = kept;
-    }
-  }
-  s->nblinds = k;
-  for (i = 0; !source && rc == GDEFSTOR_OK && i < s->nitems; i++) {
-    SItem * it = &s->items[i];
-    size_t at;
-    SItem * tr;
-    uint32_t c;
-    uint32_t ncols = t->group_ncols[it->group];
-    if (it->lang_len != 0 || gdefstor_model_group_localized(t, it->group)) {
-      continue;
-    }
-    at = snap_row(e, s, idx, it->item, 1);
-    tr = at == GDEFSTOR_NONE ? NULL : &s->items[at];
-    if (ncols > it->nvals) {
-      GDEFSTOR_Value * next = (GDEFSTOR_Value *)gcu_allocator_realloc(
-          e->alloc, it->vals, ncols * sizeof *next);
-      if (next == NULL) {
-        rc = GDEFSTOR_ERR_OOM;
-        break;
-      }
-      memset(next + it->nvals, 0, (ncols - it->nvals) * sizeof *next);
-      it->vals = next;
-      it->nvals = ncols;
-    }
-    for (c = 0; c < ncols; c++) {
-      const GDEFSTOR_MField * f =
-          &t->f[t->col_field[t->col_base[it->group] + c]];
-      if (gdefstor_model_marker(f, it->group) ||
-          (f->flags & GDEFSTOR_FIELD_TRANSLATABLE) == 0) {
-        continue;
-      }
-      gdefstor_model_value_clear(e->alloc, &it->vals[c]);
-      memset(&it->vals[c], 0, sizeof it->vals[c]);
-      if (tr != NULL && c < tr->nvals) {
-        it->vals[c] = tr->vals[c];
-        memset(&tr->vals[c], 0, sizeof tr->vals[c]);
-      }
-    }
+  rc = view_build(e, s, idx, e->plan->query->languages,
+      e->plan->query->language_count, &s->view[VIEW_ORDER]);
+  if (rc == GDEFSTOR_OK && e->wants_source) {
+    rc = view_build(e, s, idx, NULL, 0, &s->view[VIEW_SOURCE]);
   }
   gcu_allocator_free(e->alloc, idx);
-  if (rc != GDEFSTOR_OK) {
-    return rc;
-  }
-  /* Leave the shared items and the language's own list items. */
-  k = 0;
-  for (i = 0; i < s->nitems; i++) {
-    SItem * it = &s->items[i];
-    int keep = gdefstor_model_group_localized(t, it->group)
-                   ? in_language(e, it->lang, it->lang_len)
-                   : it->lang_len == 0;
-    if (!keep) {
-      size_t j;
-      for (j = 0; j < it->nvals; j++) {
-        gdefstor_model_value_clear(e->alloc, &it->vals[j]);
-      }
-      gcu_allocator_free(e->alloc, it->vals);
-      continue;
-    }
-    s->items[k++] = *it;
-  }
-  s->nitems = k;
-  return GDEFSTOR_OK;
+  return rc;
 }
 
 static GDEFSTOR_Result flush(Engine * e) {
@@ -1456,8 +1573,25 @@ static int has_blind_node(const GDEFSTOR_QueryNode * n) {
   return 0;
 }
 
+/* Whether a tree has an operand that reads the source. */
+static int reads_source(const GDEFSTOR_QueryNode * n) {
+  size_t i;
+  if (n == NULL) {
+    return 0;
+  }
+  if (((n->left.flags | n->right.flags) & GDEFSTOR_QUERY_SOURCE) != 0) {
+    return 1;
+  }
+  for (i = 0; i < n->child_count; i++) {
+    if (reads_source(n->children[i])) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static GDEFSTOR_Result scan_type(Engine * e, const GDEFSTOR_Type * t,
-    Inner * into, const char * lang, size_t lang_len) {
+    Inner * into) {
   GDEFSTOR_ModelVisitor v;
   GDEFSTOR_Result rc;
   memset(&v, 0, sizeof v);
@@ -1471,8 +1605,6 @@ static GDEFSTOR_Result scan_type(Engine * e, const GDEFSTOR_Type * t,
     v.revision = on_revision;
   }
   e->scanned = t;
-  e->scan_lang = lang;
-  e->scan_lang_len = lang_len;
   e->into = into;
   e->have_cur = 0;
   rc = e->scan(e->scan_ctx, t->name, t->name_len, &v);
@@ -1502,6 +1634,7 @@ GDEFSTOR_Result gdefstor_model_scan(const GDEFSTOR_ModelPlan * plan,
   e.alloc = gdefstor_alloc(plan->alloc);
   e.scan = scan;
   e.scan_ctx = scan_ctx;
+  e.wants_source = reads_source(plan->query->where);
   memset(out, 0, sizeof *out);
   if (plan->exists_count > 0) {
     e.inner = (Inner *)gdefstor_mem0(e.alloc,
@@ -1523,21 +1656,12 @@ GDEFSTOR_Result gdefstor_model_scan(const GDEFSTOR_ModelPlan * plan,
       rc = GDEFSTOR_ERR_INTERNAL;
     }
   }
-  /* Each type an EXISTS looks at is read once, whole, in the EXISTS's
-   * language (the query's unless it names its own). */
+  /* Each type an EXISTS looks at is read once, whole. */
   for (i = 0; rc == GDEFSTOR_OK && i < plan->exists_count; i++) {
-    const GDEFSTOR_QueryNode * x = e.exists[i];
-    if (x->exists_language != NULL) {
-      rc = scan_type(&e, plan->exists_types[i], &e.inner[i],
-          x->exists_language, x->exists_language_len);
-    } else {
-      rc = scan_type(&e, plan->exists_types[i], &e.inner[i],
-          plan->query->language, plan->query->language_len);
-    }
+    rc = scan_type(&e, plan->exists_types[i], &e.inner[i]);
   }
   if (rc == GDEFSTOR_OK) {
-    rc = scan_type(&e, plan->type, NULL, plan->query->language,
-        plan->query->language_len);
+    rc = scan_type(&e, plan->type, NULL);
   }
   if (rc == GDEFSTOR_OK && !plan->count_only) {
     rc = sort_hits(&e, &order);

@@ -170,16 +170,17 @@ not this; they stay deferred.
   revisions that changed it) or none; `gdefstor_entity_diff()` takes a
   language or none, and each item it lists names its language, so the diff
   from one revision to the next says which languages that revision touched.
-- **Queries** bind one language (`GDEFSTOR_Query::language`, required; the
-  count takes it too), and every field operand and field sort key, inside an
-  EXISTS as well, reads that language's value: a shared field its one value,
-  whatever the language; a translatable field the language's translation, or
-  the source's value when the language is the source, and otherwise none; a
-  per-language field the items of that language's own list. So an entity with
-  no tree in the language still reads its shared values. A shared multiple
-  field with translatable values keeps the shared order, and `FIRST` is the
-  first item in it that has a value in the language. META and ENTITY operands
-  are the entity's and read alike in every language.
+- **Queries** name a fallback order (`GDEFSTOR_Query::languages`, up to
+  eight; the count takes it too), after which each record's source stands,
+  and read each value from the first language of the order that has it: each
+  item of a shared list on its own, a per-language list whole from the first
+  language that has one, and nothing after the source. An operand may read the
+  source alone (`GDEFSTOR_QUERY_SOURCE`). So an entity with no tree in any of
+  the order's languages reads as its source does. `documentation/query.md`
+  says it in full. The list markers are what say a language has a list, so
+  every item of a per-language list stands under a holder that marks it; a
+  snapshot import holding an item with no marker is
+  `GDEFSTOR_ERR_CORRUPT`.
 - **Reporting.** The history lookup, the subject lookup and a diff report
   the language a value is in, a shared row's being the source's. A draft holds
   a tree per language it changes (below).
@@ -222,8 +223,9 @@ not this; they stay deferred.
 - **Only the source must fill a required field**, because it is the one
   language every other can be read against.
 - **`TRANSLATABLE` is off unless declared.**
-- **No fallback in this port:** a translatable field reads as absent in a
-  language that has not translated it.
+- **Only a query falls back.** A tree read is one language's layer exactly: a
+  translatable field is absent in a language that has not translated it, so
+  that a tree can be saved back as it was read.
 
 ## Entities and states
 
@@ -318,7 +320,8 @@ person"), not requests.
 ## Queries
 
 `gdefstor_entity_query()` and `gdefstor_entity_count()` take the query form
-of `query.h` over the current entities of one type, in one language: field
+of `query.h` over the current entities of one type, in a fallback order of
+languages: field
 paths into groups,
 typed constants, facts of the entity record (published, deleted, creator,
 creation time, newest revision) and the public id; equality, `in`, numeric
