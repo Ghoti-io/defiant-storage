@@ -101,6 +101,10 @@ declaration (0 the root group), `item` and `parent` the stable item ids,
 `order` the order key's IEEE-754 bits in 16 hex digits (exact, and no locale
 in it), `from` and `to` the version's `valid_from` and `valid_to` (0 while it
 is open), `srev` the source revision a translation was made from (else 0).
+An item with an empty `lang` is a shared one, with the source language's
+translatable values; one with a tag is that language's translation of it or
+an item of its own per-language list. Each shared item and value is in the
+data set once, whatever the number of languages.
 `values` names each value by its field's name in that group and
 spells it as `defiant-tree/1` does (model.md); a column with no value is left
 out.

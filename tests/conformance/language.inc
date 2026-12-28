@@ -1143,6 +1143,364 @@ TEST_F(ModelShared, ALanguageEmptiedIsStillALanguage) {
   EXPECT_EQ(0u, got.kids["lines"][0].vals.count("label"));
 }
 
+/* The current "I" rows of @p dump in language @p lang ("" for the shared
+ * rows). */
+inline size_t ItemRows(const std::string & dump, const std::string & lang) {
+  size_t n = 0;
+  for (const std::string & l : Lines(dump, 'I')) {
+    n += Words(l).back() == (lang.empty() ? std::string("-") : HexOf(lang));
+  }
+  return n;
+}
+
+/* The source revision each item of @p lang's tree records, by item id. */
+inline std::map<uint64_t, uint64_t> SourceRevisions(GDEFSTOR_Store * store,
+    const std::string & pid, const std::string & lang, uint64_t rev = 0) {
+  std::map<uint64_t, uint64_t> out;
+  GDEFSTOR_Tree * t = nullptr;
+  EXPECT_EQ(GDEFSTOR_OK, gdefstor_entity_tree(store, kTenant, 2, pid.data(),
+      pid.size(), lang.data(), lang.size(), rev, &t));
+  for (size_t i = 0; t != nullptr && i < gdefstor_tree_item_count(t); i++) {
+    GDEFSTOR_TreeItem it;
+    std::memset(&it, 0, sizeof it);
+    it.size = sizeof it;
+    EXPECT_EQ(GDEFSTOR_OK, gdefstor_tree_item(t, i, &it));
+    out[it.id] = it.source_revision;
+  }
+  gdefstor_tree_free(t);
+  return out;
+}
+
+/* One row for an item, whatever the languages; a translation is a row of its
+ * own only where it says something; and it closes with its item, in the same
+ * revision, for a revert to bring back with it. */
+TEST_F(ModelShared, AnItemIsStoredOnceAndItsTranslationClosesWithIt) {
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.recipe", {
+      G("steps", GDEFSTOR_FIELD_MULTIPLE,
+          {F("minutes", GDEFSTOR_FIELD_INTEGER),
+              F("text", GDEFSTOR_FIELD_TEXT, GDEFSTOR_FIELD_TRANSLATABLE)})}));
+  ASSERT_EQ(GDEFSTOR_OK, Create("site.recipe", "r1"));
+  Node en;
+  for (const char * step : {"chop", "boil", "serve"}) {
+    en.Add("steps").Set("minutes", Integer(1)).Set("text", Text(step));
+  }
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("r1", 0, {{"en", &en}}));
+  Node source = In("r1", "en");
+  Node fr;
+  for (size_t i = 0; i < 3; i++) {
+    Node x;
+    x.id = source.kids["steps"][i].id;
+    if (i == 1) {
+      x.Set("text", Text("bouillir"));
+    }
+    fr.Add("steps", x);
+  }
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("r1", 1, {{"fr", &fr}}));
+  std::string dump = Dump(GDEFSTOR_MODEL_CURRENT);
+  /* The root and three steps; the French root and one step. */
+  const size_t shared = ItemRows(dump, "");
+  EXPECT_EQ(2u, ItemRows(dump, "fr"));
+  Node got = In("r1", "fr");
+  ASSERT_EQ(3u, got.kids["steps"].size());
+  for (size_t i = 0; i < 3; i++) {
+    EXPECT_EQ(source.kids["steps"][i].id, got.kids["steps"][i].id);
+    EXPECT_EQ(i == 1 ? 1u : 0u, got.kids["steps"][i].vals.count("text")) << i;
+  }
+  Node less = source;
+  less.kids["steps"].erase(less.kids["steps"].begin() + 1);
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("r1", 2, {{"en", &less}}));
+  dump = Dump(GDEFSTOR_MODEL_CURRENT);
+  EXPECT_EQ(shared - 1, ItemRows(dump, ""));
+  EXPECT_EQ(1u, ItemRows(dump, "fr")) << "the French root row alone";
+  /* The revert restores the item with its translation. */
+  GDEFSTOR_RevisionMeta m = Meta("u1", 4000, "revert");
+  ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
+    return gdefstor_entity_revert(w, "r1", 2, 3, 2, &m, nullptr);
+  }));
+  EXPECT_EQ(got, In("r1", "fr"));
+  /* An id the record never had is refused, unlike one this save removes. */
+  Node never;
+  Node x;
+  x.id = 999999;
+  never.Add("steps", x);
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, SaveLangs("r1", 4, {{"fr", &never}}));
+}
+
+TEST_F(ModelShared, ATranslationMayNotMoveASharedItem) {
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.book", {
+      G("sections", GDEFSTOR_FIELD_MULTIPLE,
+          {G("rows", GDEFSTOR_FIELD_MULTIPLE,
+              {F("text", GDEFSTOR_FIELD_TEXT,
+                  GDEFSTOR_FIELD_TRANSLATABLE)})})}));
+  ASSERT_EQ(GDEFSTOR_OK, Create("site.book", "b1"));
+  Node en;
+  en.Add("sections").Add("rows").Set("text", Text("one"));
+  en.Add("sections").Add("rows").Set("text", Text("two"));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("b1", 0, {{"en", &en}}));
+  Node fr = In("b1", "en");
+  Node moved = fr.kids["sections"][0].kids["rows"][0];
+  fr.kids["sections"][0].kids["rows"].clear();
+  fr.kids["sections"][1].kids["rows"].push_back(moved);
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, SaveLangs("b1", 1, {{"fr", &fr}}));
+  EXPECT_EQ((std::vector<std::string>{"en"}), Langs("b1"));
+}
+
+/* A translation leaving an item out drops what it can write of it; a retired
+ * field's translation is not the save's to drop. */
+TEST_F(ModelShared, AnOmittedItemKeepsItsRetiredTranslation) {
+  auto declare = [&](bool old) {
+    std::vector<Field> line = {
+        F("text", GDEFSTOR_FIELD_TEXT, GDEFSTOR_FIELD_TRANSLATABLE)};
+    if (old) {
+      line.push_back(F("old", GDEFSTOR_FIELD_TEXT,
+          GDEFSTOR_FIELD_TRANSLATABLE));
+    }
+    return Declare("site.form", {G("lines", GDEFSTOR_FIELD_MULTIPLE, line)});
+  };
+  ASSERT_EQ(GDEFSTOR_OK, declare(true));
+  ASSERT_EQ(GDEFSTOR_OK, Create("site.form", "f1"));
+  Node en;
+  en.Add("lines").Set("text", Text("t")).Set("old", Text("o"));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("f1", 0, {{"en", &en}}));
+  Node fr = In("f1", "en");
+  fr.kids["lines"][0].Set("text", Text("tf")).Set("old", Text("of"));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("f1", 1, {{"fr", &fr}}));
+  ASSERT_EQ(GDEFSTOR_OK, declare(false));
+  Node none;
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("f1", 2, {{"fr", &none}}));
+  Node got = In("f1", "fr");
+  ASSERT_EQ(1u, got.kids["lines"].size());
+  EXPECT_EQ(0u, got.kids["lines"][0].vals.count("text"));
+  EXPECT_EQ("of", got.kids["lines"][0].vals["old"].b);
+}
+
+/* A translation made from an older text says which: its source revision does
+ * not follow the source's edits, and a revert restores it with the rows. */
+TEST_F(ModelShared, AStaleTranslationKeepsItsSourceRevision) {
+  Node fr = Translation("fr");
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("c1", 1, {{"fr", &fr}}));
+  std::map<uint64_t, uint64_t> at2 = SourceRevisions(store, "c1", "fr");
+  ASSERT_FALSE(at2.empty());
+  for (const auto & kv : at2) {
+    EXPECT_EQ(2u, kv.second) << "item " << kv.first;
+  }
+  Node en = In("c1", "en");
+  en.Set("title", Text("Seat"));
+  en.kids["lines"][0].Set("label", Text("z"));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("c1", 2, {{"en", &en}}));
+  EXPECT_EQ(3u, HeadOf());
+  EXPECT_EQ(at2, SourceRevisions(store, "c1", "fr"));
+  for (const auto & kv : SourceRevisions(store, "c1", "en")) {
+    EXPECT_EQ(0u, kv.second) << "the source translates nothing";
+  }
+  /* One row translated again records the revision that says it, alone. */
+  Node again = In("c1", "fr");
+  again.kids["lines"][1].Set("label", Text("fr2"));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("c1", 3, {{"fr", &again}}));
+  std::map<uint64_t, uint64_t> at4 = SourceRevisions(store, "c1", "fr");
+  for (const auto & kv : at4) {
+    EXPECT_EQ(kv.first == again.kids["lines"][1].id ? 4u : 2u, kv.second)
+        << "item " << kv.first;
+  }
+  EXPECT_EQ(at2, SourceRevisions(store, "c1", "fr", 3));
+  GDEFSTOR_RevisionMeta m = Meta("u1", 5000, "revert");
+  ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
+    return gdefstor_entity_revert(w, "c1", 2, 4, 2, &m, nullptr);
+  }));
+  EXPECT_EQ(at2, SourceRevisions(store, "c1", "fr"));
+  EXPECT_EQ(In("c1", "fr", 2), In("c1", "fr"));
+  EXPECT_EQ(In("c1", "en", 2), In("c1", "en"));
+  /* A revert to before the language closes its root row too. */
+  ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
+    return gdefstor_entity_revert(w, "c1", 2, 5, 1, &m, nullptr);
+  }));
+  EXPECT_EQ((std::vector<std::string>{"en"}), Langs("c1"));
+  EXPECT_EQ(0u, ItemRows(Dump(GDEFSTOR_MODEL_CURRENT), "fr"));
+}
+
+/* A list a language never wrote differs from one it emptied. */
+TEST_F(ModelShared, AnEmptyListIsNotAnAbsentOne) {
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.words", {F("words",
+      GDEFSTOR_FIELD_TEXT,
+      GDEFSTOR_FIELD_MULTIPLE | GDEFSTOR_FIELD_PER_LANGUAGE)}));
+  ASSERT_EQ(GDEFSTOR_OK, Create("site.words", "w1"));
+  Node en;
+  en.Add("words", One(Text("a")));
+  en.Add("words", One(Text("b")));
+  Node none;
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("w1", 0, {{"en", &en}}));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("w1", 1, {{"fr", &none}}));
+  GDEFSTOR_Tree * t = Build(none);
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_tree_set_list(t, 0, "words", 5));
+  GDEFSTOR_LanguageTree lt;
+  std::memset(&lt, 0, sizeof lt);
+  lt.size = sizeof lt;
+  lt.language = "de";
+  lt.language_len = 2;
+  lt.tree = t;
+  GDEFSTOR_RevisionMeta m = Meta("u1", 2000);
+  ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
+    return gdefstor_entity_save_languages(w, "w1", 2, 2, &m, &lt, 1, nullptr);
+  }));
+  gdefstor_tree_free(t);
+  auto has = [&](const char * lang) {
+    GDEFSTOR_Tree * got = nullptr;
+    EXPECT_EQ(GDEFSTOR_OK, gdefstor_entity_tree(store, kTenant, 2, "w1", 2,
+        lang, std::strlen(lang), 0, &got));
+    int out = -1;
+    EXPECT_EQ(GDEFSTOR_OK,
+        gdefstor_tree_has_list(got, 0, "words", 5, &out));
+    gdefstor_tree_free(got);
+    return out;
+  };
+  EXPECT_NE(0, has("en"));
+  EXPECT_EQ(0, has("fr"));
+  EXPECT_NE(0, has("de"));
+  EXPECT_EQ(0u, In("w1", "de").kids["words"].size());
+}
+
+TEST_F(ModelShared, OnlyTheSourceMustHaveARequiredTranslatableField) {
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.needs", {F("title",
+      GDEFSTOR_FIELD_TEXT,
+      GDEFSTOR_FIELD_REQUIRED | GDEFSTOR_FIELD_TRANSLATABLE)}));
+  ASSERT_EQ(GDEFSTOR_OK, Create("site.needs", "n1"));
+  Node none;
+  Node en;
+  en.Set("title", Text("t"));
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, SaveLangs("n1", 0, {{"en", &none}}));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("n1", 0, {{"en", &en}}));
+  EXPECT_EQ(GDEFSTOR_OK, SaveLangs("n1", 1, {{"fr", &none}}));
+}
+
+/* Turning translatable on converts nothing: what was there is the source's. */
+TEST_F(ModelShared, AFieldMadeTranslatableKeepsItsValuesAsTheSources) {
+  ASSERT_EQ(GDEFSTOR_OK,
+      Declare("site.later", {F("note", GDEFSTOR_FIELD_TEXT)}));
+  ASSERT_EQ(GDEFSTOR_OK, Create("site.later", "l1"));
+  Node en;
+  en.Set("note", Text("n"));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("l1", 0, {{"en", &en}}));
+  Node none;
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("l1", 1, {{"fr", &none}}));
+  EXPECT_EQ("n", In("l1", "fr").vals["note"].b);
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.later",
+      {F("note", GDEFSTOR_FIELD_TEXT, GDEFSTOR_FIELD_TRANSLATABLE)}));
+  EXPECT_EQ("n", In("l1", "en").vals["note"].b);
+  EXPECT_EQ(0u, In("l1", "fr").vals.count("note"));
+}
+
+/* Before a fallback chain: a shared field is the shared value in every
+ * language, a translatable one the language's own, or the base value when the
+ * language is the source, and a per-language list the language's own. The
+ * source here is not "en". */
+TEST_F(ModelShared, AQueryReadsTheBaseValueInTheSourceLanguageOnly) {
+  const char * const kMenu = "site.menu";
+  ASSERT_EQ(GDEFSTOR_OK, Declare(kMenu, {
+      F("title", GDEFSTOR_FIELD_TEXT, GDEFSTOR_FIELD_TRANSLATABLE),
+      F("code", GDEFSTOR_FIELD_TEXT),
+      F("words", GDEFSTOR_FIELD_TEXT,
+          GDEFSTOR_FIELD_MULTIPLE | GDEFSTOR_FIELD_PER_LANGUAGE)}));
+  ASSERT_EQ(GDEFSTOR_OK, Create(kMenu, "m1"));
+  Node fr;
+  fr.Set("title", Text("soupe")).Set("code", Text("k"));
+  fr.Add("words", One(Text("chaud")));
+  Node de;
+  de.Set("title", Text("Suppe"));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("m1", 0, {{"fr", &fr}, {"de", &de}}));
+  Q q;
+  auto found = [&](const char * lang, const char * field, const char * v) {
+    return Ask(store, kMenu, q.Cmp(GDEFSTOR_QUERY_EQ, q.Field(field),
+        q.Values({Text(v)})), {}, 0, 0, lang);
+  };
+  const Answer one = Ids({"m1"}, 1);
+  const Answer none = Ids({}, 0);
+  EXPECT_EQ(one, found("fr", "title", "soupe"));
+  EXPECT_EQ(one, found("de", "title", "Suppe"));
+  EXPECT_EQ(none, found("de", "title", "soupe"));
+  EXPECT_EQ(none, found("en", "title", "soupe"));
+  for (const char * lang : {"fr", "de", "en"}) {
+    EXPECT_EQ(one, found(lang, "code", "k")) << lang;
+  }
+  EXPECT_EQ(one, found("fr", "words", "chaud"));
+  EXPECT_EQ(none, found("de", "words", "chaud"));
+  EXPECT_EQ(none, found("en", "words", "chaud"));
+}
+
+/* A translation of a personal value is about the person the record names: it
+ * closes when the record names another, unless the save seals one for them,
+ * and history keeps what it said. */
+TEST_F(ModelLanguageBlind, AChangedSubjectClosesTheTranslation) {
+  Field note = F("note", GDEFSTOR_FIELD_TEXT,
+      GDEFSTOR_FIELD_PERSONAL | GDEFSTOR_FIELD_TRANSLATABLE);
+  note.subject = "donor";
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.thanks",
+      {F("donor", GDEFSTOR_FIELD_REFERENCE), note}));
+  ASSERT_EQ(GDEFSTOR_OK, Create("site.thanks", "t1"));
+  auto source = [&](const char * donor, const char * sealed_for) {
+    Node n;
+    n.Set("donor", Ref(donor));
+    Seal(n, "note", "thanks", sealed_for);
+    return n;
+  };
+  auto translated = [&](const char * sealed_for) {
+    Node n;
+    Seal(n, "note", "merci", sealed_for);
+    return n;
+  };
+  auto save = [&](uint64_t base, const Node * en, const Node * fr) {
+    std::vector<GDEFSTOR_Tree *> trees;
+    std::vector<GDEFSTOR_LanguageTree> lt;
+    const std::pair<const char *, const Node *> each[] = {{"en", en},
+        {"fr", fr}};
+    for (const auto & l : each) {
+      if (l.second == nullptr) {
+        continue;
+      }
+      GDEFSTOR_LanguageTree x;
+      std::memset(&x, 0, sizeof x);
+      x.size = sizeof x;
+      x.language = l.first;
+      x.language_len = 2;
+      trees.push_back(Build(*l.second));
+      x.tree = trees.back();
+      x.is_source = base == 0 && lt.empty();
+      lt.push_back(x);
+    }
+    GDEFSTOR_RevisionMeta m = Meta("u1", 1000 + static_cast<int>(base));
+    GDEFSTOR_Result rc = InWrite([&](GDEFSTOR_Write * w) {
+      return gdefstor_entity_save_languages(w, "t1", 2, base, &m, lt.data(),
+          lt.size(), nullptr);
+    });
+    for (GDEFSTOR_Tree * t : trees) {
+      gdefstor_tree_free(t);
+    }
+    return rc;
+  };
+  auto french = [&](uint64_t rev) {
+    GDEFSTOR_Tree * t = nullptr;
+    EXPECT_EQ(GDEFSTOR_OK, gdefstor_entity_tree(store, kTenant, 2, "t1", 2,
+        "fr", 2, rev, &t));
+    size_t n = t == nullptr ? 0 : Read(t).vals.count("note");
+    gdefstor_tree_free(t);
+    return n;
+  };
+  Node en = source("s1", "s1");
+  Node fr = translated("s1");
+  ASSERT_EQ(GDEFSTOR_OK, save(0, &en, &fr));
+  EXPECT_EQ(1u, french(0));
+  en = source("s2", "s2");
+  ASSERT_EQ(GDEFSTOR_OK, save(1, &en, nullptr));
+  EXPECT_EQ(0u, french(0));
+  EXPECT_EQ(1u, french(1));
+  en = source("s3", "s3");
+  fr = translated("s3");
+  ASSERT_EQ(GDEFSTOR_OK, save(2, &en, &fr));
+  EXPECT_EQ(1u, french(0));
+  /* The source's own value must be sealed for the new subject. */
+  en = source("s4", "s3");
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, save(3, &en, nullptr));
+}
+
 /* ---- the sweep ------------------------------------------------------------ */
 
 class ModelLanguageSweep : public ModelLanguage {};
@@ -1314,11 +1672,12 @@ struct SharedModel {
   std::string title;
   std::string code;
   std::vector<Line> lines;
+  std::vector<std::string> keywords; /* the source's own list */
   std::map<std::string, Own> langs; /* the translations */
 
   bool operator==(const SharedModel & o) const {
-    if (title != o.title || code != o.code || langs != o.langs ||
-        lines.size() != o.lines.size()) {
+    if (title != o.title || code != o.code || keywords != o.keywords ||
+        langs != o.langs || lines.size() != o.lines.size()) {
       return false;
     }
     for (size_t i = 0; i < lines.size(); i++) {
@@ -1334,6 +1693,9 @@ struct SharedModel {
   Node Source() const {
     Node n;
     n.Set("title", Text(title.c_str())).Set("code", Text(code.c_str()));
+    for (const std::string & k : keywords) {
+      n.Add("keywords", One(Text(k.c_str())));
+    }
     for (const Line & l : lines) {
       Node x;
       x.id = l.id;
@@ -1383,7 +1745,8 @@ inline Node Followed(Node n) {
 /* Seeded multilingual histories (saves of some languages, removals, reverts)
  * checked against a model written here, apart from the library: every
  * language's tree at every revision, the languages each revision touched,
- * and queries that bind each language, with a filter and a sort. */
+ * and queries in each language on a translatable, a shared and a
+ * per-language field. */
 class ModelSharedSweep : public ModelShared {};
 
 TEST_F(ModelSharedSweep, SeededHistoriesAgreeWithAModel) {
@@ -1428,6 +1791,9 @@ TEST_F(ModelSharedSweep, SeededHistoriesAgreeWithAModel) {
         }
         if (pick(3) == 0) {
           next.code = word();
+        }
+        if (pick(3) == 0) {
+          next.keywords.assign(pick(3), word());
         }
         if (!next.lines.empty() && pick(3) == 0) {
           next.lines.erase(next.lines.begin() +
@@ -1521,10 +1887,12 @@ TEST_F(ModelSharedSweep, SeededHistoriesAgreeWithAModel) {
     }
     /* A translatable field matches its language's value, and a shared one
      * the same entities in every language, one it has no tree in included. */
-    for (const std::string & l : {std::string("en"), std::string("fr")}) {
+    for (const std::string & l :
+        {std::string("en"), std::string("fr"), std::string("de")}) {
       for (const std::string & v : kWords) {
         std::vector<std::string> titled;
         std::vector<std::string> coded;
+        std::vector<std::string> listed;
         for (int e = 0; e < kEntities; e++) {
           std::string pid = run + "e" + std::to_string(e);
           const SharedModel & m = hist[e].back();
@@ -1537,6 +1905,12 @@ TEST_F(ModelSharedSweep, SeededHistoriesAgreeWithAModel) {
           if (m.code == v) {
             coded.push_back(pid);
           }
+          const std::vector<std::string> none;
+          const std::vector<std::string> & words = l == "en" ? m.keywords
+              : it == m.langs.end() ? none : it->second.keywords;
+          if (std::find(words.begin(), words.end(), v) != words.end()) {
+            listed.push_back(pid);
+          }
         }
         Q q;
         Answer a = Ask(store, type.c_str(), q.Cmp(GDEFSTOR_QUERY_EQ,
@@ -1546,6 +1920,10 @@ TEST_F(ModelSharedSweep, SeededHistoriesAgreeWithAModel) {
         a = Ask(store, type.c_str(), q.Cmp(GDEFSTOR_QUERY_EQ,
             q.Field("code"), q.Values({Text(v.c_str())})), {}, 0, 0, l.c_str());
         EXPECT_EQ(Ids(coded, coded.size()), a) << l << " code " << v;
+        a = Ask(store, type.c_str(), q.Cmp(GDEFSTOR_QUERY_EQ,
+            q.Field("keywords"), q.Values({Text(v.c_str())})), {}, 0, 0,
+            l.c_str());
+        EXPECT_EQ(Ids(listed, listed.size()), a) << l << " keywords " << v;
       }
     }
   }

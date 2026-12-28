@@ -131,7 +131,7 @@ plant blind-put-any-version src/model.c testModel \
 # A query reading another language: the reference engine keeps every
 # language's items, so a field predicate or a sort sees them all (story S6a2).
 plant language-other-read src/model_query.c testModel \
-  'ModelLanguage.AQueryReadsOnlyItsLanguage' \
+  'ModelLanguage.AQueryReadsOnlyItsLanguage ModelSharedSweep.SeededHistoriesAgreeWithAModel' \
   '                   ? in_language(e, it->lang, it->lang_len)
                    : it->lang_len == 0;' \
   '                   ? 1
@@ -386,6 +386,42 @@ plant empty-stamp-imported src/model_snapshot.c testModel \
   'ModelSnapshot.AStampIsRequiredAndOnlyAStampIsTaken' \
   '         gdefstor_schema_ok(*out, *out_len);' \
   '         (*out_len == 0 || gdefstor_schema_ok(*out, *out_len));'
+
+# A removed item's translations stay open: only the root's translation and the
+# rows of the source close.
+plant translation-left-open src/model.c testModel \
+  'ModelShared.AnItemIsStoredOnceAndItsTranslationClosesWithIt' \
+  '    if (!s->used[i]) {
+      close_row(s, &s->base.v[i]);' \
+  '    if (!s->used[i] &&
+        (s->base.v[i].lang_len == 0 || s->base.v[i].group == 0)) {
+      close_row(s, &s->base.v[i]);'
+
+# A translation's tree writes a shared value instead of being refused.
+plant translation-changes-shared src/model.c testModel \
+  'ModelShared.ATranslationMayNotChangeWhatIsShared' \
+  '    if (!translatable) {
+      if (!(b != GDEFSTOR_NONE &&' \
+  '    if (!translatable) {
+      if (t != GDEFSTOR_NONE) {
+        s->t[t].cols[col] = v;
+      }
+      continue;
+      if (!(b != GDEFSTOR_NONE &&'
+
+# The marker of a list that exists is not stored, so an empty list reads as an
+# absent one.
+plant marker-ignored src/model.c testModel \
+  'ModelShared.AnEmptyListIsNotAnAbsentOne' \
+  '    s->t[ti].cols[d->marker].type = GDEFSTOR_FIELD_BOOLEAN;
+    s->t[ti].cols[d->marker].integer = 1;' \
+  '    s->t[ti].cols[d->marker].integer = 1;'
+
+# A revert records its own revision as what a translation was made from.
+plant source-revision-lost-on-revert src/model.c testModel \
+  'ModelShared.AStaleTranslationKeepsItsSourceRevision' \
+  '  s->t[ti].srev = x->srev;' \
+  '  s->t[ti].srev = x->srev != 0 ? s->revision : 0;'
 
 # The stale-object plant. A plant's copy starts from the finished build, so the
 # edit has to be compiled into it; this one is made not to be (the object that

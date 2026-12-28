@@ -112,7 +112,6 @@ stored order key.
 
 ## Languages
 
-Decided 2026-10-19 (`ENTITY-STORAGE-DESIGN.md`, "Languages"; story S6a2).
 An entity holds **one tree per language**, and **one revision history covers
 all of them**: a revision's number, who, when and why are the entity's, never
 a language's. Translations with a history of their own (access spec D5) are
@@ -184,6 +183,16 @@ not this; they stay deferred.
 - **Reporting.** The history lookup, the subject lookup and a diff report
   the language a value is in, a shared row's being the source's. A draft holds
   a tree per language it changes (below).
+- **A translation's tree may be stale.** One save may carry the source's
+  tree and translations read before it: a translation's sibling order is
+  never read, and a shared value it restates may be the stored one or the new
+  one. An entry for an item the same save removes is ignored; an id the
+  record never had, or one removed in an earlier revision, is
+  `GDEFSTOR_ERR_INVALID`.
+- **A changed subject** (a translatable personal value's subject field now
+  names someone else) closes each translation of that value in the same
+  revision, unless the save gives one sealed for the new subject. History
+  keeps the old ones.
 - **Limits.** An entity holds trees in at most
   `GDEFSTOR_MODEL_MAX_LANGUAGES` (64) languages at once; a save that would
   leave more is `GDEFSTOR_ERR_LIMIT` and writes nothing. That is a cap per
@@ -192,6 +201,28 @@ not this; they stay deferred.
   shape limits how many languages a tenant uses. Each language's tree is held
   to the tree limits below on its own (the shared items and that language's own
   lists together).
+
+### Why it is laid out this way
+
+- **Layers in the group tables, not translation tables.** A group's rows are
+  wholly shared or per language, so the language column alone says what a row
+  is, the keys and field indexes stay, and a fallback is one join per step.
+- **The source's values are in the shared item's row**, so reading a shared
+  value never needs to know the source language, and turning `TRANSLATABLE`
+  on converts nothing: the values already there are the source's.
+- **A list marker is a column**, not a row: "never written" against "emptied"
+  is one bit for each language, parent and field, and a column is read with
+  the translation row that is already there.
+- **The source language is set by revision 1**, not when the entity is made,
+  since an id may be reserved before any language is known. It never changes
+  and cannot be removed: changing it would rewrite every layer.
+- **A translation cannot make shared items.** The save assigns item ids, so
+  creating an item and translating it takes two saves.
+- **Only the source must fill a required field**, because it is the one
+  language every other can be read against.
+- **`TRANSLATABLE` is off unless declared.**
+- **No fallback in this port:** a translatable field reads as absent in a
+  language that has not translated it.
 
 ## Entities and states
 
@@ -474,7 +505,7 @@ T <type> <declaration>
 E <row> <type> <public id> <creator> <created> <revision> <last item> <published> <deleted>
 S <row> <seq> <published> <deleted> <actor> <when>
 R <row> <revision> <commit seq> <who> <when> <why> <languages> [<schema>]
-I <row> <group> <item> <valid_from> <valid_to> <parent> <order> <n> <value>... <language>
+I <row> <group> <item> <valid_from> <valid_to> <parent> <order> <n> <value>... <source revision> <language>
 D <public id> <type> <base> <json> [<schema>]
 B <row> <item> <valid_from> <field id> <subject> <mac> <key id> <version> <language>
 K <namespace> <key> <value> [<schema>]

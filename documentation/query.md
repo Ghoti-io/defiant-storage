@@ -33,14 +33,16 @@ What it supports:
   their own: `lines.sku = "A-1" and lines.qty = 5` does not say it is the
   same line. An absent value adds nothing; an entity with no revision has no
   field values but still has its facts.
-- **One language.** Every `FIELD` operand and field sort key reads the
-  current tree of the query's language, inside an `EXISTS` too (an `OUTER`
-  field is the outer entity's, in the same language), and no other tree, so
-  two conditions on one entity are always about one language. An entity with
-  no tree in that language reads as one whose every field is absent: no `=`,
-  `in`, range or `BLIND` holds on it, `!=` and a `not` around a comparison
-  do, and it sorts as no value. `META` and `ENTITY` read alike in every
-  language.
+- **One language.** Every `FIELD` operand and field sort key is read in the
+  query's language, inside an `EXISTS` too (an `OUTER` field is the outer
+  entity's, in the same language), so two conditions on one entity are always
+  about one language. A shared field is its one value in every language. A
+  translatable field is the language's translation, or the source's value
+  when the language is the entity's source, and otherwise absent. A
+  per-language field is the items of that language's own list. Nothing falls
+  back to another language. On an absent value no `=`, `in`, range or `BLIND`
+  holds, `!=` and a `not` around a comparison do, and it sorts as no value.
+  `META` and `ENTITY` read alike in every language.
 - `and`, `or` and `not` are the usual truth tables; an `and` or `or` with no
   children is true and false.
 - `EXISTS` names another declared type and holds when some entity of it
