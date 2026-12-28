@@ -125,6 +125,22 @@ static inline int gdefstor_model_marker(const GDEFSTOR_MField * f,
   return (f->flags & GDEFSTOR_FIELD_PER_LANGUAGE) != 0 && group == f->in_group;
 }
 
+/* Whether group @p g is of a per-language field or sits under one: its items
+ * are each language's own, every other group's are shared. */
+static inline int gdefstor_model_group_localized(const GDEFSTOR_Type * t,
+    uint32_t g) {
+  size_t f;
+  if (g == 0) {
+    return 0;
+  }
+  for (f = t->group_owner[g]; f != GDEFSTOR_NONE; f = t->f[f].parent) {
+    if ((t->f[f].flags & GDEFSTOR_FIELD_PER_LANGUAGE) != 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 /* What that column of group @p group holds: @p f, or, for a marker, @p tmp
  * made into the boolean it is. */
 static inline const GDEFSTOR_MField * gdefstor_model_column(
@@ -158,6 +174,13 @@ typedef struct GDEFSTOR_TreeVal {
   GDEFSTOR_BlindVal blind; /* gdefstor_tree_set_blind(); dropped by a set */
 } GDEFSTOR_TreeVal;
 
+/* A list gdefstor_tree_set_list() named: a per-language field's, on the item
+ * that holds the field. Its name is owned. */
+typedef struct GDEFSTOR_TreeList {
+  char * field;
+  size_t field_len;
+} GDEFSTOR_TreeList;
+
 typedef struct GDEFSTOR_TreeNode {
   uint64_t id;
   size_t parent;
@@ -171,6 +194,8 @@ typedef struct GDEFSTOR_TreeNode {
   size_t * kids;
   size_t nkids;
   size_t capkids;
+  GDEFSTOR_TreeList * lists;
+  size_t nlists;
 } GDEFSTOR_TreeNode;
 
 struct GDEFSTOR_Tree {

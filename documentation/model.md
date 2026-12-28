@@ -121,27 +121,49 @@ not this; they stay deferred.
 - **Tags.** A language is 1 to 35 bytes of `[A-Za-z0-9-]` (the rule core
   holds its languages to), compared byte for byte: `en`, `EN` and `en-GB` are
   three languages, and the port never folds case or matches a prefix.
-- **Items.** Every item version carries its language. Each language's tree
-  has its own root item; item ids are the entity's, given out across its
-  languages, so no two languages share an id and an item belongs to the
-  language it was created in for life. A tree names only items of its own
-  language.
+- **One record, several languages.** An entity's items are shared: one id,
+  one place, one set of shared values. A field marked translatable (a scalar)
+  has a value per language; a field marked per-language (a multiple field or
+  group) is a list each language owns. Everything else is shared, and saying
+  so once is enough: a change to it is a change in every language.
+- **The source language** is named by revision 1 and never changes. Its tree
+  is the whole record and alone adds, moves, removes or changes shared items.
+  Another language's tree names shared items by id, holds its own translatable
+  values and per-language lists, and may restate or omit shared values;
+  changing one is `GDEFSTOR_ERR_INVALID`, and sibling order is ignored there.
+  What it leaves out of the translatable values it had is removed. Removing a
+  shared item removes its translations in the same revision.
+- **A translation's tree** is the language's view without fallback: every
+  shared item with its shared values, the language's translatable values only,
+  and its own lists. A list that is present but empty is kept, and differs
+  from no list (`gdefstor_tree_set_list()`).
+- **Source revisions.** Each translation row records the source revision it
+  was made from (`GDEFSTOR_LanguageTree::source_revision`), so a translation
+  older than the latest source change can be found.
+- **Rows.** Each revision table row carries a language. The empty text marks
+  the shared item itself (with the source language's translatable values); a
+  tag marks that language's translation of the item, holding the translatable
+  values and list markers only; an item of a per-language list carries its
+  list's language, the source's included.
 - **Saves.** `gdefstor_entity_save_languages()` names the languages it writes
   and gives each a whole tree; `gdefstor_entity_save()` is the same with one.
-  A language the save leaves out keeps its tree and gets no row. A named
-  language whose tree is unchanged gets no row either. A save in which no
-  language changed writes no revision. The rows of every language a save
-  changes are one revision, and that revision records which languages it
-  changed (sorted, joined by `,`: `GDEFSTOR_RevisionInfo::languages`).
+  A language the save leaves out keeps what it has. A language whose tree
+  changes nothing gets no row, and a save in which nothing changed writes no
+  revision. The rows of every language a save changes are one revision, and
+  that revision records which languages' rows it changed (sorted, joined by
+  `,`: `GDEFSTOR_RevisionInfo::languages`; the empty-language rows count as
+  the source's).
+- **Required fields** are required of the source language. A translation may
+  leave anything out; inside a per-language list, each list's items are held
+  to their own requirements.
 - **Removal** is explicit: `gdefstor_entity_remove_language()`, or a
-  `GDEFSTOR_LanguageTree` whose tree is NULL in a save, closes every current
-  item of the language in a revision. History keeps it: an as-of read of an
-  earlier revision finds the tree, and a later save of the language starts a
-  new tree with a new root. Removing a language the entity has no tree in
-  writes nothing.
-- **A revert** brings every language back to its tree at the revision: a
-  language changed since is reverted, one removed since comes back under its
-  old ids, and one that did not exist then is removed.
+  `GDEFSTOR_LanguageTree` whose tree is NULL in a save, removes a
+  translation's values and lists in a revision. The source language cannot be
+  removed. History keeps what was closed. Removing a language the entity has
+  no tree in writes nothing.
+- **A revert** brings every language back to what it was at the revision,
+  source revisions included: a removed item returns under its old id with its
+  translations, and a language that did not exist then is removed.
 - **Reads** name a language: `gdefstor_entity_tree()`, now or as of a
   revision (no tree in that language then is `GDEFSTOR_ERR_INVALID`).
   `gdefstor_entity_languages()` says which languages have a tree, now or as
@@ -150,24 +172,26 @@ not this; they stay deferred.
   language or none, and each item it lists names its language, so the diff
   from one revision to the next says which languages that revision touched.
 - **Queries** bind one language (`GDEFSTOR_Query::language`, required; the
-  count takes it too). Every field operand and field sort key of the query,
-  inside an EXISTS as well, reads that language's current items and no
-  other's, so two conditions on one entity are always about the same
-  language. An entity with no tree in the language is still an entity of the
-  type: it reads as one whose every field is absent, so `=`, `in`, ranges and
-  blind equality do not hold on it (`!=` and a NOT around a comparison do, as
-  for any absent value), and it sorts as no value. META and ENTITY operands
+  count takes it too), and every field operand and field sort key, inside an
+  EXISTS as well, reads that language's value: a shared field its one value,
+  whatever the language; a translatable field the language's translation, or
+  the source's value when the language is the source, and otherwise none; a
+  per-language field the items of that language's own list. So an entity with
+  no tree in the language still reads its shared values. A shared multiple
+  field with translatable values keeps the shared order, and `FIRST` is the
+  first item in it that has a value in the language. META and ENTITY operands
   are the entity's and read alike in every language.
-- **Shared parts.** Blind rows carry the language of the version they index;
-  the history lookup and the subject lookup report each version's language.
-  A draft holds a tree per language it changes (below).
+- **Reporting.** The history lookup, the subject lookup and a diff report
+  the language a value is in, a shared row's being the source's. A draft holds
+  a tree per language it changes (below).
 - **Limits.** An entity holds trees in at most
   `GDEFSTOR_MODEL_MAX_LANGUAGES` (64) languages at once; a save that would
   leave more is `GDEFSTOR_ERR_LIMIT` and writes nothing. That is a cap per
   entity, documented here, and the only one: a language is a column of every
   row, never a table or a column per language, so nothing in the tables'
   shape limits how many languages a tenant uses. Each language's tree is held
-  to the tree limits below on its own.
+  to the tree limits below on its own (the shared items and that language's own
+  lists together).
 
 ## Entities and states
 
@@ -498,7 +522,9 @@ language:
 An item is an object: `"@id"` (absent or 0 for a new item), then its fields
 by name. A single scalar is its value; a multiple scalar an array of
 `{"@id":n,"@v":value}` or bare values (new items); a single group an item;
-a multiple group an array of items. Text and references are strings,
+a multiple group an array of items. A per-language field that has a list is
+written even when the list is empty (`[]`), and left out when the language has
+none. Text and references are strings,
 integers and floats JSON numbers, booleans `true`/`false`, decimals strings
 with at most the field's scale of digits after the point, dates
 `YYYY-MM-DD`, date-times `YYYY-MM-DDTHH:MM:SS.mmmZ` (UTC, the milliseconds

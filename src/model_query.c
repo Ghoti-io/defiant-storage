@@ -541,6 +541,8 @@ typedef struct Snap {
   uint64_t revision;
   int published;
   int deleted;
+  char source[GDEFSTOR_MODEL_MAX_LANGUAGE_BYTES]; /* the source language */
+  size_t source_len;
   char * rwho;      /* the newest revision's who, when the query reads it */
   size_t rwho_len;
   uint64_t rwho_rev;
@@ -576,6 +578,7 @@ typedef struct Engine {
   size_t nexists;
   const char * scan_lang; /* the language the type being scanned is read in */
   size_t scan_lang_len;
+  const GDEFSTOR_Type * scanned; /* the type being scanned */
   /* collecting */
   Snap cur;
   int have_cur;
@@ -1052,15 +1055,148 @@ static int in_language(const Engine * e, const char * lang, size_t len) {
   return len == e->scan_lang_len && memcmp(lang, e->scan_lang, len) == 0;
 }
 
-/* Keep only the entity's tree in the query's language: a query reads one
- * language, and an entity with no tree in it reads as one whose every field
- * is absent, never as another language's. */
-static void keep_language(Engine * e, Snap * s) {
+static int snap_item_cmp(const void * ctx, size_t a, size_t b) {
+  const SItem * v = (const SItem *)ctx;
+  if (v[a].item != v[b].item) {
+    return v[a].item < v[b].item ? -1 : 1;
+  }
+  return gdefstor_model_lang_cmp(v[a].lang, v[a].lang_len, v[b].lang,
+      v[b].lang_len);
+}
+
+/* The index in @p s of the row of @p item: its translation in the query's
+ * language (@p translation) or else the '' row or list item; or NONE. */
+static size_t snap_row(const Engine * e, const Snap * s, const size_t * idx,
+    uint64_t item, int translation) {
+  size_t lo = 0;
+  size_t hi = s->nitems;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (s->items[idx[mid]].item < item) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  for (; lo < s->nitems && s->items[idx[lo]].item == item; lo++) {
+    const SItem * it = &s->items[idx[lo]];
+    if (gdefstor_model_group_localized(e->scanned, it->group)) {
+      if (!translation && in_language(e, it->lang, it->lang_len)) {
+        return idx[lo];
+      }
+    } else if (translation ? in_language(e, it->lang, it->lang_len)
+                           : it->lang_len == 0) {
+      return idx[lo];
+    }
+  }
+  return GDEFSTOR_NONE;
+}
+
+static const GDEFSTOR_MField * field_by_id(const GDEFSTOR_Type * t,
+    uint32_t id) {
+  size_t i;
+  for (i = 0; i < t->n; i++) {
+    if (t->f[i].id == id) {
+      return &t->f[i];
+    }
+  }
+  return NULL;
+}
+
+/*
+ * Make an entity's rows the query's language's values of it: a shared value
+ * from the '' row whatever the language; a translatable one from the
+ * language's translation, or from the '' row when the language is the source,
+ * and otherwise none; a per-language item from the language's own list. A
+ * blind row is kept when it indexes the version that holds the value shown.
+ */
+static GDEFSTOR_Result compose(Engine * e, Snap * s) {
+  const GDEFSTOR_Type * t = e->scanned;
+  int source = in_language(e, s->source, s->source_len);
+  size_t * idx = NULL;
   size_t i;
   size_t k = 0;
+  GDEFSTOR_Result rc;
+  for (i = 0; i < s->nitems; i++) {
+    if (s->items[i].group >= t->next_group ||
+        s->items[i].nvals > t->group_ncols[s->items[i].group]) {
+      return GDEFSTOR_ERR_CORRUPT;
+    }
+  }
+  rc = gdefstor_model_sort(e->alloc, s->nitems, snap_item_cmp, s->items, &idx);
+  if (rc != GDEFSTOR_OK) {
+    return rc;
+  }
+  for (i = 0; i < s->nblinds; i++) {
+    const SBlind * b = &s->blinds[i];
+    const GDEFSTOR_MField * f = field_by_id(t, b->field);
+    size_t shown = snap_row(e, s, idx, b->item, 0);
+    size_t held = shown;
+    if (f == NULL || shown == GDEFSTOR_NONE) {
+      continue;
+    }
+    if (!source && !gdefstor_model_group_localized(t, s->items[shown].group) &&
+        (f->flags & GDEFSTOR_FIELD_TRANSLATABLE) != 0) {
+      held = snap_row(e, s, idx, b->item, 1);
+    }
+    if (held != GDEFSTOR_NONE && s->items[held].from == b->from &&
+        gdefstor_model_lang_cmp(s->items[held].lang, s->items[held].lang_len,
+            b->lang, b->lang_len) == 0) {
+      SBlind kept = *b;
+      kept.from = s->items[shown].from;
+      s->blinds[k++] = kept;
+    }
+  }
+  s->nblinds = k;
+  for (i = 0; !source && rc == GDEFSTOR_OK && i < s->nitems; i++) {
+    SItem * it = &s->items[i];
+    size_t at;
+    SItem * tr;
+    uint32_t c;
+    uint32_t ncols = t->group_ncols[it->group];
+    if (it->lang_len != 0 || gdefstor_model_group_localized(t, it->group)) {
+      continue;
+    }
+    at = snap_row(e, s, idx, it->item, 1);
+    tr = at == GDEFSTOR_NONE ? NULL : &s->items[at];
+    if (ncols > it->nvals) {
+      GDEFSTOR_Value * next = (GDEFSTOR_Value *)gcu_allocator_realloc(
+          e->alloc, it->vals, ncols * sizeof *next);
+      if (next == NULL) {
+        rc = GDEFSTOR_ERR_OOM;
+        break;
+      }
+      memset(next + it->nvals, 0, (ncols - it->nvals) * sizeof *next);
+      it->vals = next;
+      it->nvals = ncols;
+    }
+    for (c = 0; c < ncols; c++) {
+      const GDEFSTOR_MField * f =
+          &t->f[t->col_field[t->col_base[it->group] + c]];
+      if (gdefstor_model_marker(f, it->group) ||
+          (f->flags & GDEFSTOR_FIELD_TRANSLATABLE) == 0) {
+        continue;
+      }
+      gdefstor_model_value_clear(e->alloc, &it->vals[c]);
+      memset(&it->vals[c], 0, sizeof it->vals[c]);
+      if (tr != NULL && c < tr->nvals) {
+        it->vals[c] = tr->vals[c];
+        memset(&tr->vals[c], 0, sizeof tr->vals[c]);
+      }
+    }
+  }
+  gcu_allocator_free(e->alloc, idx);
+  if (rc != GDEFSTOR_OK) {
+    return rc;
+  }
+  /* Leave the shared items and the language's own list items. */
+  k = 0;
   for (i = 0; i < s->nitems; i++) {
     SItem * it = &s->items[i];
-    if (!in_language(e, it->lang, it->lang_len)) {
+    int keep = gdefstor_model_group_localized(t, it->group)
+                   ? in_language(e, it->lang, it->lang_len)
+                   : it->lang_len == 0;
+    if (!keep) {
       size_t j;
       for (j = 0; j < it->nvals; j++) {
         gdefstor_model_value_clear(e->alloc, &it->vals[j]);
@@ -1071,13 +1207,7 @@ static void keep_language(Engine * e, Snap * s) {
     s->items[k++] = *it;
   }
   s->nitems = k;
-  k = 0;
-  for (i = 0; i < s->nblinds; i++) {
-    if (in_language(e, s->blinds[i].lang, s->blinds[i].lang_len)) {
-      s->blinds[k++] = s->blinds[i];
-    }
-  }
-  s->nblinds = k;
+  return GDEFSTOR_OK;
 }
 
 static GDEFSTOR_Result flush(Engine * e) {
@@ -1086,7 +1216,11 @@ static GDEFSTOR_Result flush(Engine * e) {
     return GDEFSTOR_OK;
   }
   e->have_cur = 0;
-  keep_language(e, &e->cur);
+  rc = compose(e, &e->cur);
+  if (rc != GDEFSTOR_OK) {
+    snap_release(e->alloc, &e->cur);
+    return rc;
+  }
   if (e->into != NULL) {
     Inner * in = e->into;
     if (in->n == in->cap) {
@@ -1130,6 +1264,14 @@ static GDEFSTOR_Result on_entity(void * ctx, const GDEFSTOR_ModelEntity * x) {
   e->cur.revision = x->revision;
   e->cur.published = x->published != 0;
   e->cur.deleted = x->deleted != 0;
+  if (x->source_language_len > sizeof e->cur.source) {
+    snap_release(e->alloc, &e->cur);
+    return GDEFSTOR_ERR_CORRUPT;
+  }
+  if (x->source_language_len != 0) {
+    memcpy(e->cur.source, x->source_language, x->source_language_len);
+  }
+  e->cur.source_len = x->source_language_len;
   e->have_cur = 1;
   return GDEFSTOR_OK;
 }
@@ -1160,10 +1302,13 @@ static GDEFSTOR_Result on_item(void * ctx, uint64_t row,
   it->parent = i->parent;
   it->order = i->order;
   it->from = i->valid_from;
-  if (!gdefstor_model_lang_ok(i->language, i->language_len)) {
+  if (i->language_len != 0 &&
+      !gdefstor_model_lang_ok(i->language, i->language_len)) {
     return GDEFSTOR_ERR_CORRUPT;
   }
-  memcpy(it->lang, i->language, i->language_len);
+  if (i->language_len != 0) {
+    memcpy(it->lang, i->language, i->language_len);
+  }
   it->lang_len = i->language_len;
   if (i->value_count > 0) {
     it->vals = (GDEFSTOR_Value *)gdefstor_mem0(e->alloc,
@@ -1192,7 +1337,8 @@ static GDEFSTOR_Result on_blind(void * ctx, uint64_t row,
   if (!e->have_cur || row != s->row || b->mac == NULL) {
     return GDEFSTOR_ERR_INTERNAL;
   }
-  if (!gdefstor_model_lang_ok(b->language, b->language_len)) {
+  if (b->language_len != 0 &&
+      !gdefstor_model_lang_ok(b->language, b->language_len)) {
     return GDEFSTOR_ERR_CORRUPT;
   }
   if (s->nblinds == s->capblinds) {
@@ -1210,7 +1356,9 @@ static GDEFSTOR_Result on_blind(void * ctx, uint64_t row,
   o->from = b->valid_from;
   o->field = b->field;
   memcpy(o->mac, b->mac, GDEFSTOR_BLIND_MAC_BYTES);
-  memcpy(o->lang, b->language, b->language_len);
+  if (b->language_len != 0) {
+    memcpy(o->lang, b->language, b->language_len);
+  }
   o->lang_len = b->language_len;
   s->nblinds += 1;
   return GDEFSTOR_OK;
@@ -1322,6 +1470,7 @@ static GDEFSTOR_Result scan_type(Engine * e, const GDEFSTOR_Type * t,
   if (query_reads_who(e->plan->query)) {
     v.revision = on_revision;
   }
+  e->scanned = t;
   e->scan_lang = lang;
   e->scan_lang_len = lang_len;
   e->into = into;

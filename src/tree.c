@@ -50,6 +50,10 @@ static void node_release(const GDEFSTOR_Allocator * alloc,
     gdefstor_model_value_clear(alloc, &n->vals[k].v);
   }
   gcu_allocator_free(alloc, n->vals);
+  for (k = 0; k < n->nlists; k++) {
+    gcu_allocator_free(alloc, n->lists[k].field);
+  }
+  gcu_allocator_free(alloc, n->lists);
   gcu_allocator_free(alloc, n->kids);
   gcu_allocator_free(alloc, n->field);
 }
@@ -148,6 +152,69 @@ GDEFSTOR_Result gdefstor_tree_add(GDEFSTOR_Tree * tree, size_t parent,
   }
   return gdefstor_model_tree_push(tree, parent, field, field_len, id, 0.0,
       out_item);
+}
+
+/* Whether @p n names the list @p field. */
+static int list_named(const GDEFSTOR_TreeNode * n, const char * field,
+    size_t field_len) {
+  size_t k;
+  for (k = 0; k < n->nlists; k++) {
+    if (same_span(n->lists[k].field, n->lists[k].field_len, field,
+            field_len)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+GDEFSTOR_Result gdefstor_tree_set_list(GDEFSTOR_Tree * tree, size_t item,
+    const char * field, size_t field_len) {
+  GDEFSTOR_TreeNode * n;
+  GDEFSTOR_TreeList * next;
+  char * name;
+  if (tree == NULL || item >= tree->n ||
+      !gdefstor_model_name_ok(field, field_len)) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  n = &tree->items[item];
+  if (list_named(n, field, field_len)) {
+    return GDEFSTOR_OK;
+  }
+  if (n->nlists >= GDEFSTOR_MODEL_MAX_FIELDS) {
+    return GDEFSTOR_ERR_LIMIT;
+  }
+  name = gdefstor_dup(tree->alloc, field, field_len);
+  if (name == NULL) {
+    return GDEFSTOR_ERR_OOM;
+  }
+  next = (GDEFSTOR_TreeList *)gcu_allocator_realloc(tree->alloc, n->lists,
+      (n->nlists + 1) * sizeof *next);
+  if (next == NULL) {
+    gcu_allocator_free(tree->alloc, name);
+    return GDEFSTOR_ERR_OOM;
+  }
+  n->lists = next;
+  n->lists[n->nlists].field = name;
+  n->lists[n->nlists].field_len = field_len;
+  n->nlists += 1;
+  return GDEFSTOR_OK;
+}
+
+GDEFSTOR_Result gdefstor_tree_has_list(const GDEFSTOR_Tree * tree, size_t item,
+    const char * field, size_t field_len, int * out_has) {
+  const GDEFSTOR_TreeNode * n;
+  size_t k;
+  if (tree == NULL || item >= tree->n || out_has == NULL ||
+      !gdefstor_model_name_ok(field, field_len)) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  n = &tree->items[item];
+  *out_has = list_named(n, field, field_len);
+  for (k = 0; !*out_has && k < n->nkids; k++) {
+    const GDEFSTOR_TreeNode * kid = &tree->items[n->kids[k]];
+    *out_has = same_span(kid->field, kid->field_len, field, field_len);
+  }
+  return GDEFSTOR_OK;
 }
 
 GDEFSTOR_Result gdefstor_model_tree_put(GDEFSTOR_Tree * tree, size_t item,
@@ -817,6 +884,13 @@ static GDEFSTOR_Result parse_item(Parse * p, const GTEXT_JSON_Value * obj,
         return GDEFSTOR_ERR_INVALID;
       }
       m = gtext_json_array_size(j);
+      /* A per-language field's list is the language's own even when empty. */
+      if ((f->flags & GDEFSTOR_FIELD_PER_LANGUAGE) != 0) {
+        rc = gdefstor_tree_set_list(p->tree, item, f->name, f->name_len);
+        if (rc != GDEFSTOR_OK) {
+          return rc;
+        }
+      }
       for (k = 0; k < m; k++) {
         rc = parse_child(p, item, f, gtext_json_array_get(j, k), fi);
         if (rc != GDEFSTOR_OK) {
@@ -1342,6 +1416,7 @@ static void write_item(Out * w, const GDEFSTOR_Type * type,
   size_t i;
   size_t used = 0;
   size_t kids_used = 0;
+  size_t lists_used = 0;
   int first = 1;
   puts_(w, "{");
   put_id(w, n->id, &first);
@@ -1395,10 +1470,22 @@ static void write_item(Out * w, const GDEFSTOR_Type * type,
       if (any && multiple) {
         puts_(w, "]");
       }
+      if (multiple && (f->flags & GDEFSTOR_FIELD_PER_LANGUAGE) != 0 &&
+          list_named(n, f->name, f->name_len)) {
+        lists_used += 1;
+        if (!any) {
+          if (!first) {
+            puts_(w, ",");
+          }
+          first = 0;
+          put_str(w, f->name, f->name_len);
+          puts_(w, ":[]");
+        }
+      }
     }
   }
-  /* A value or an item under a field the type does not have. */
-  if (used != n->nvals || kids_used != n->nkids) {
+  /* A value, an item or a list under a field the type does not have. */
+  if (used != n->nvals || kids_used != n->nkids || lists_used != n->nlists) {
     if (w->rc == GDEFSTOR_OK) {
       w->rc = GDEFSTOR_ERR_INVALID;
     }

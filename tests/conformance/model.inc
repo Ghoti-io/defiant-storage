@@ -29,10 +29,10 @@
  *         const GDEFSTOR_Allocator * alloc);
  *     void ModelClose(GDEFSTOR_Store * store);
  *
- * and includes this file after gtest. Tests state the design's rules
- * (notes/defiant-storage/ENTITY-STORAGE-DESIGN.md, spine AD-14), not what the
- * code happens to do, and a sweep checks seeded random histories against a
- * model written apart from the library (Model below).
+ * and includes this file after gtest. Tests state the rules of
+ * documentation/model.md, not what the code happens to do, and a sweep checks
+ * seeded random histories against a model written apart from the library
+ * (Model below).
  */
 
 #include <algorithm>
@@ -428,12 +428,15 @@ inline std::string AppendOnly(const std::string & before,
   for (const std::string & l : Lines(after, 'I')) {
     std::vector<std::string> w = Words(l);
     /* I row group item from to ... */
-    std::string key = w[1] + " " + w[2] + " " + w[3] + " " + w[4];
+    /* The language too: the rows of one item differ in it. */
+    std::string key = w[1] + " " + w[2] + " " + w[3] + " " + w[4] + " " +
+        w.back();
     versions[key] = w;
   }
   for (const std::string & l : Lines(before, 'I')) {
     std::vector<std::string> w = Words(l);
-    std::string key = w[1] + " " + w[2] + " " + w[3] + " " + w[4];
+    std::string key = w[1] + " " + w[2] + " " + w[3] + " " + w[4] + " " +
+        w.back();
     auto it = versions.find(key);
     if (it == versions.end()) {
       return "an item version went: " + l;
@@ -2062,7 +2065,8 @@ class ModelQuery : public ModelSave {
     ModelSave::SetUp();
     ASSERT_EQ(GDEFSTOR_OK, Declare(kPo, PurchaseOrder()));
     ASSERT_EQ(GDEFSTOR_OK, Declare("site.customer", {F("name",
-        GDEFSTOR_FIELD_TEXT), F("vip", GDEFSTOR_FIELD_BOOLEAN)}));
+        GDEFSTOR_FIELD_TEXT, GDEFSTOR_FIELD_TRANSLATABLE),
+        F("vip", GDEFSTOR_FIELD_BOOLEAN)}));
     Customer("c1", "Ann", 1);
     Customer("c2", "Bob", 0);
     Customer("c3", "Cy", 1);
@@ -2571,9 +2575,10 @@ TEST_F(ModelQuery, AnExistsReadsTheLanguageItNames) {
    * one is refused. */
   EXPECT_EQ(Ids({}, 0), Ask(store, kPo, named("Anne", "de")));
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, Ask(store, kPo, named("Anne", "e n")).rc);
-  /* The outer entity's operands read the query's language: in French the
-   * orders have no tree, so no customer. */
-  EXPECT_EQ(Ids({}, 0), Ask(store, kPo, named("Anne", "fr"), {}, 0, 0, "fr"));
+  /* The order's customer is every language's: in French, though no order has
+   * a tree in it, the same customers are named. */
+  EXPECT_EQ(Ids({"po1", "po3"}, 2),
+      Ask(store, kPo, named("Anne", "fr"), {}, 0, 0, "fr"));
 }
 
 /* ---- derived data -------------------------------------------------------- */
@@ -2834,7 +2839,8 @@ TEST_F(ModelBlind, ASaveWritesOneBlindRowPerPersonalValueVersion) {
     /* B row item from field subject mac key version language */
     std::vector<std::string> w = Words(b);
     ASSERT_EQ(10u, w.size()) << b;
-    EXPECT_EQ(HexOf(kLang), w[9]) << b;
+    /* A value every language shares is indexed for no language. */
+    EXPECT_EQ("-", w[9]) << b;
     EXPECT_EQ("1", w[3]) << b;
     EXPECT_EQ(HexOf("s1"), w[5]) << b;
     EXPECT_EQ(std::to_string(kMacKey), w[7]) << b;

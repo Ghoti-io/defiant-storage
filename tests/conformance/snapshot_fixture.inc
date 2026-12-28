@@ -148,14 +148,18 @@ inline GDEFSTOR_Result DeclareOrder(GDEFSTOR_Write * w) {
       Spec("price", GDEFSTOR_FIELD_DECIMAL, 0, 2),
   };
   std::vector<GDEFSTOR_FieldSpec> root = {
-      Spec("number", GDEFSTOR_FIELD_TEXT, GDEFSTOR_FIELD_INDEXED),
+      Spec("number", GDEFSTOR_FIELD_TEXT,
+          GDEFSTOR_FIELD_INDEXED | GDEFSTOR_FIELD_TRANSLATABLE),
       Spec("total", GDEFSTOR_FIELD_DECIMAL, 0, 2),
       Spec("placed", GDEFSTOR_FIELD_DATE),
       Spec("paid", GDEFSTOR_FIELD_BOOLEAN),
       Spec("weight", GDEFSTOR_FIELD_FLOAT),
-      Spec("note", GDEFSTOR_FIELD_TEXT, GDEFSTOR_FIELD_PERSONAL),
-      Spec("tags", GDEFSTOR_FIELD_TEXT, GDEFSTOR_FIELD_MULTIPLE),
-      Spec("lines", GDEFSTOR_FIELD_GROUP, GDEFSTOR_FIELD_MULTIPLE),
+      Spec("note", GDEFSTOR_FIELD_TEXT,
+          GDEFSTOR_FIELD_PERSONAL | GDEFSTOR_FIELD_TRANSLATABLE),
+      Spec("tags", GDEFSTOR_FIELD_TEXT,
+          GDEFSTOR_FIELD_MULTIPLE | GDEFSTOR_FIELD_PER_LANGUAGE),
+      Spec("lines", GDEFSTOR_FIELD_GROUP,
+          GDEFSTOR_FIELD_MULTIPLE | GDEFSTOR_FIELD_PER_LANGUAGE),
   };
   root.back().children = line.data();
   root.back().child_count = line.size();

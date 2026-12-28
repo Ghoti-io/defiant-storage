@@ -58,13 +58,14 @@
  *   or a `commit` that fails): the backend keeps a floor apart from the
  *   committed value, which is what `counter_get` and `dump` read.
  * - **Languages are a column, never a table.** Every item version, close and
- *   blind row carries the language of the tree it is in (model.h), and the
- *   backend keeps it beside the row. Item ids are unique within an entity
- *   across languages, so (group, item, language, valid_from) names one
- *   version.
- *   A backend reads one language's items without reading the others' where
- *   it is asked for one (`items`), and has no table, column or index per
- *   language.
+ *   blind row carries a language, and the backend keeps it beside the row:
+ *   the empty text for a shared item itself (its place, its shared values and
+ *   the source language's translatable ones), a tag for a language's
+ *   translation of that item or for an item of that language's own list.
+ *   (group, item, language, valid_from) names one version. A backend reads
+ *   one language's rows (with the empty-language ones) without reading the
+ *   others' where it is asked for them (`items`), and has no table, column or
+ *   index per language.
  * - Strings in visited rows are borrowed for the call; the port copies them.
  *   Rows are visited in no particular order, except where a member says.
  */
@@ -408,12 +409,11 @@ typedef struct GDEFSTOR_ModelBackend {
   /** Visit (`revision`, `state`) every revision and state row of an entity. */
   GDEFSTOR_Result (*history)(void * ctx, void * txn, const char * tenant,
       size_t tenant_len, uint64_t row, const GDEFSTOR_ModelVisitor * visitor);
-  /** Visit (`item`) an entity's items of @p language (of every language when
-   * @p language_len is 0): with @p as_of 0, its current tables; otherwise
+  /** Visit (`item`) an entity's rows of @p language and its rows of the empty
+   * language (every row when @p language_len is 0): with @p as_of 0, its current tables; otherwise
    * every version with valid_from <= as_of and valid_to either 0 or > as_of,
    * from the truth. When the visitor's `blind` is set (only on a backend that
-   * serves the blind index), also every blind row of the entity in that
-   * language (every language when @p language_len is 0). */
+   * serves the blind index), also every blind row of those rows. */
   GDEFSTOR_Result (*items)(void * ctx, void * txn, const char * tenant,
       size_t tenant_len, uint64_t row, uint64_t as_of, const char * language,
       size_t language_len, const GDEFSTOR_ModelVisitor * visitor);
@@ -566,7 +566,8 @@ typedef struct GDEFSTOR_ModelBackend {
   /** The context @ref languages is called with, kept apart from @ref ctx for
    * the reason @ref index_ctx is. */
   void * lang_ctx;
-  /** Visit (`language`) each language entity @p row has a tree in, once:
+  /** Visit (`language`) each language entity @p row has a tree in, once, as
+   * its root row is written (the empty text for the source language):
    * with @p as_of 0 by its current root items, otherwise by the root-group
    * versions valid at @p as_of (a language's tree is the one with a root
    * item). May be NULL: the port then reads the root items through `items`,

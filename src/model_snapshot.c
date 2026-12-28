@@ -368,6 +368,9 @@ static int ver_qcmp(const void * a, const void * b) {
   if (c == 0) {
     c = u64_cmp(x->item, y->item);
   }
+  if (c == 0) {
+    c = gdefstor_model_lang_cmp(x->lang, x->lang_len, y->lang, y->lang_len);
+  }
   return c != 0 ? c : u64_cmp(x->from, y->from);
 }
 
@@ -1926,7 +1929,7 @@ static GDEFSTOR_Result read_entity(GDEFSTOR_SnapModel * m,
     uint64_t group = 0;
     SVer * x;
     if (!is_obj(it, 9) || !get_str(it, "lang", &lang, &lang_len) ||
-        !gdefstor_model_lang_ok(lang, lang_len) ||
+        (lang_len != 0 && !gdefstor_model_lang_ok(lang, lang_len)) ||
         !get_u64(it, "group", &group) || group > UINT32_MAX) {
       return GDEFSTOR_ERR_CORRUPT;
     }
@@ -2302,6 +2305,42 @@ static const SEnt * ent_by_pid(const GDEFSTOR_SnapModel * m,
   return NULL;
 }
 
+/*
+ * A version has one of three shapes (model.h): a shared item itself (the empty
+ * language, in a shared group) or an item of a language's own list, both with
+ * no source revision; or a language's translation of a shared item, never the
+ * source's, with no parent or order, a source revision, and nothing but
+ * translatable values and list markers.
+ */
+static int row_shape_ok(const GDEFSTOR_SnapModel * m, const SEnt * e,
+    const SVer * v) {
+  const GDEFSTOR_Type * t;
+  int localized;
+  size_t c;
+  if (e->type_at >= m->ntypes || (t = m->types[e->type_at].decl) == NULL ||
+      v->group >= t->next_group || v->nvals > t->group_ncols[v->group]) {
+    return 0;
+  }
+  localized = gdefstor_model_group_localized(t, v->group);
+  if (v->lang_len == 0 || localized) {
+    return (v->lang_len != 0) == (localized != 0) && v->srev == 0 &&
+           (v->group == 0) == (v->parent == 0);
+  }
+  if (same(v->lang, v->lang_len, e->source, e->source_len) || v->parent != 0 ||
+      v->order != 0.0 || v->srev == 0 || v->srev > v->from) {
+    return 0;
+  }
+  for (c = 0; c < v->nvals; c++) {
+    const GDEFSTOR_MField * f =
+        &t->f[t->col_field[t->col_base[v->group] + c]];
+    if (v->vals[c].type != 0 && !gdefstor_model_marker(f, v->group) &&
+        (f->flags & GDEFSTOR_FIELD_TRANSLATABLE) == 0) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
 /* One entity's revisions and versions, as an export of a real history
  * spells them: revisions 1 to the entity's revision, each with a commit
  * sequence; every version inside that range, ids within the last item,
@@ -2323,14 +2362,14 @@ static GDEFSTOR_Result check_entity(const GDEFSTOR_SnapModel * m,
   for (k = 0; k < e->nver; k++) {
     const SVer * v = &m->vers[e->ver0 + k];
     if (v->item == 0 || v->from == 0 || v->from > e->revision ||
-        v->srev > v->from ||
         (v->to != 0 && (v->to <= v->from || v->to > e->revision)) ||
-        (v->group == 0) != (v->parent == 0)) {
+        !row_shape_ok(m, e, v)) {
       return GDEFSTOR_ERR_CORRUPT;
     }
     if (k > 0) {
       const SVer * p = &m->vers[e->ver0 + k - 1];
-      if (p->group == v->group && p->item == v->item && p->from == v->from) {
+      if (p->group == v->group && p->item == v->item && p->from == v->from &&
+          same(p->lang, p->lang_len, v->lang, v->lang_len)) {
         return GDEFSTOR_ERR_CORRUPT;
       }
     }

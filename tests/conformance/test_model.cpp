@@ -243,7 +243,7 @@ GDEFSTOR_Result visit_blinds(const GDEFSTOR_ModelVisitor * v, const Ent & e,
     return GDEFSTOR_OK;
   }
   for (const Blind & b : e.blinds) {
-    if (lang != nullptr && b.lang != *lang) {
+    if (lang != nullptr && !b.lang.empty() && b.lang != *lang) {
       continue;
     }
     GDEFSTOR_ModelBlind m;
@@ -443,7 +443,8 @@ static GDEFSTOR_Result s_apply(void * ctx, void * txn,
       return GDEFSTOR_ERR_INTERNAL;
     }
     for (size_t k = 0; k < e.current.size(); k++) {
-      if (e.current[k].group == c.group && e.current[k].item == c.item) {
+      if (e.current[k].group == c.group && e.current[k].item == c.item &&
+          e.current[k].lang == lang) {
         e.current.erase(e.current.begin() + static_cast<long>(k));
         break;
       }
@@ -593,7 +594,8 @@ static GDEFSTOR_Result s_items(void * ctx, void * txn, const char * t,
     if (as_of != 0 && !(x.from <= as_of && (x.to == 0 || x.to > as_of))) {
       continue;
     }
-    if (lang_len != 0 && x.lang != want) {
+    /* The '' rows are every language's. */
+    if (lang_len != 0 && !x.lang.empty() && x.lang != want) {
       continue;
     }
     GDEFSTOR_Result rc = visit_item(v, row, x);

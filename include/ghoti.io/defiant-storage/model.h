@@ -374,6 +374,20 @@ GDEFSTOR_API GDEFSTOR_Result gdefstor_tree_set(GDEFSTOR_Tree * tree,
     size_t item, const char * field, size_t field_len,
     const GDEFSTOR_Value * value);
 
+/**
+ * Say that @p item has a list of per-language field @p field, possibly an
+ * empty one. A language without the call, and without an item under the
+ * field, has no list; adding an item implies the call. In a saved tree, a list
+ * of a field that is not per-language is ERR_INVALID.
+ */
+GDEFSTOR_API GDEFSTOR_Result gdefstor_tree_set_list(GDEFSTOR_Tree * tree,
+    size_t item, const char * field, size_t field_len);
+
+/** Whether @p item has a list of @p field: an item under it, or
+ * gdefstor_tree_set_list(). */
+GDEFSTOR_API GDEFSTOR_Result gdefstor_tree_has_list(const GDEFSTOR_Tree * tree,
+    size_t item, const char * field, size_t field_len, int * out_has);
+
 /** @return Items, the root included. */
 GDEFSTOR_API size_t gdefstor_tree_item_count(const GDEFSTOR_Tree * tree);
 
@@ -598,9 +612,19 @@ typedef struct GDEFSTOR_LanguageTree {
  * all its siblings are renumbered in this same revision. Retired fields keep
  * their stored data; a tree may restate it but not change it.
  *
- * Item ids are the entity's, across languages: an item belongs to the
- * language it was created in, and a tree names only items of its own
- * language. The first tree of a language gets a new root item.
+ * An entity's items are shared by its languages: one id, one place, one set
+ * of shared values. The source language's tree is the whole record and alone
+ * adds, moves, removes or changes shared items. Another language's tree names
+ * shared items by their id, holds that language's translatable values
+ * (::GDEFSTOR_FIELD_TRANSLATABLE) and its own lists of per-language fields
+ * (::GDEFSTOR_FIELD_PER_LANGUAGE); it may restate shared values or leave them
+ * out, and changing one, or adding or moving a shared item, is
+ * ::GDEFSTOR_ERR_INVALID. Sibling order among shared items is ignored there.
+ * A shared item or a translatable value it leaves out loses that language's
+ * translation. When a save names both, the source tree applies first.
+ * Removing a shared item removes it from every language. Required fields are
+ * required of the source language only (and, inside a per-language list, of
+ * each list's own items). The source language cannot be removed.
  *
  * @param trees The languages, each at most once, at most
  *   ::GDEFSTOR_MODEL_MAX_LANGUAGES. May be NULL when @p count is 0 (a save
@@ -647,7 +671,8 @@ GDEFSTOR_API GDEFSTOR_Result gdefstor_entity_remove_language(
  * removed since comes back under its old id) and their old order keys, old
  * rows are never touched, and every revision in between still reads as it did.
  * A language that had no tree at @p to_revision is removed; one removed since
- * comes back. Retired fields keep their current data. Reverting to the current
+ * comes back. Translations come back with the source revision they recorded.
+ * Retired fields keep their current data. Reverting to the current
  * trees writes nothing.
  */
 GDEFSTOR_API GDEFSTOR_Result gdefstor_entity_revert(GDEFSTOR_Write * write,

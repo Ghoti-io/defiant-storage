@@ -25,20 +25,14 @@ plant_control testModel 'Model*'
 # A save that changes nothing writes a revision anyway.
 plant noop-adds-revision src/model.c testModel \
   'ModelSave.SameTreeWritesNothing ModelSweep.RandomHistoriesMatchAnIndependentModel' \
-  '  if (rc == GDEFSTOR_OK && touched.n == 0) {
-    langs_release(&touched);
-    return GDEFSTOR_OK;
-  }' \
-  '  if (0) {
-    langs_release(&touched);
-    return GDEFSTOR_OK;
-  }'
+  '  if (s->nclose == 0 && s->ninsert == 0) {' \
+  '  if (0) {'
 
 # An item that did not change gets a new version anyway.
 plant unchanged-item-rewritten src/model.c testModel \
   'ModelSave.UnchangedItemIsNotRewritten ModelSweep.RandomHistoriesMatchAnIndependentModel' \
-  '      if (item_same(s, x, b)) {' \
-  '      if (0 && item_same(s, x, b)) {'
+  '          b->srev == x->srev && cols_same(x, b)) {' \
+  '          b->srev == x->srev && cols_same(x, b) && 0) {'
 
 # A write built on a revision that is no longer the newest is accepted.
 plant stale-base-accepted src/model.c testModel \
@@ -123,45 +117,47 @@ plant blind-row-for-unchanged src/model.c testModel \
 # taken for the item, whichever version of it the row indexes.
 plant blind-older-version src/model_query.c testModel \
   'ModelBlind.EqualityMatchesOnlyTheCurrentVersion ModelBlind.ARevertBringsBackTheBlindRowsOfTheValuesItRestores' \
-  '      if (b->item == it->item && b->from == it->from && b->field == f->id &&' \
-  '      if (b->item == it->item && b->field == f->id &&'
+  '    if (held != GDEFSTOR_NONE && s->items[held].from == b->from &&' \
+  '    if (held != GDEFSTOR_NONE &&'
 
 # A blind row put back for a version that does not exist: the item's version
 # that holds at that revision is taken, whichever revision it began in, so
 # the row indexes a valid_from no version has (story S6c).
 plant blind-put-any-version src/model.c testModel \
   'ModelBlindPut.APutForNoSuchVersionIsRefused' \
-  '    if (x->item == item && x->from == valid_from && x->group == group) {' \
-  '    if (x->item == item && x->group == group) {'
+  '    if (x->item == item && x->from == valid_from && x->group == group &&' \
+  '    if (x->item == item && x->group == group &&'
 
 # A query reading another language: the reference engine keeps every
 # language's items, so a field predicate or a sort sees them all (story S6a2).
 plant language-other-read src/model_query.c testModel \
-  'ModelLanguage.AQueryReadsOnlyItsLanguage ModelLanguageSweep.SeededHistoriesAgreeWithAModel' \
-  '    if (!in_language(e, it->lang, it->lang_len)) {' \
-  '    if (0) {'
+  'ModelLanguage.AQueryReadsOnlyItsLanguage' \
+  '                   ? in_language(e, it->lang, it->lang_len)
+                   : it->lang_len == 0;' \
+  '                   ? 1
+                   : it->lang_len == 0;'
 
-# A missing language matching: an entity with no tree in the query's language
-# falls back to its other languages instead of reading as all absent.
+# A missing language matching: a translatable field with no translation in the
+# query's language falls back to the source's value instead of reading as
+# absent.
 plant language-missing-matches src/model_query.c testModel \
   'ModelLanguage.AnEntityWithNoTreeInTheLanguageMatchesNoField' \
-  '  size_t k = 0;
-  for (i = 0; i < s->nitems; i++) {' \
-  '  size_t k = 0;
-  for (i = 0; i < s->nitems &&
-       !in_language(e, s->items[i].lang, s->items[i].lang_len); i++) {
-  }
-  if (i == s->nitems) {
-    return;
-  }
-  for (i = 0; i < s->nitems; i++) {'
+  '      gdefstor_model_value_clear(e->alloc, &it->vals[c]);
+      memset(&it->vals[c], 0, sizeof it->vals[c]);
+      if (tr != NULL && c < tr->nvals) {' \
+  '      if (tr == NULL) {
+        continue;
+      }
+      gdefstor_model_value_clear(e->alloc, &it->vals[c]);
+      memset(&it->vals[c], 0, sizeof it->vals[c]);
+      if (tr != NULL && c < tr->nvals) {'
 
-# An unchanged language rewritten: a language a save names gets a new version
-# of its root whether or not its tree changed.
+# An unchanged row rewritten: a save gets a new version of its first row
+# whether or not that row changed.
 plant unchanged-language-rewritten src/model.c testModel \
   'ModelLanguage.ChangingOneLanguageWritesOnlyItsItems' \
-  '      if (item_same(s, x, b)) {' \
-  '      if (item_same(s, x, b) && i != 0) {'
+  '          b->srev == x->srev && cols_same(x, b)) {' \
+  '          b->srev == x->srev && cols_same(x, b) && i != 0) {'
 
 # A current-table row exported: the snapshot also takes the current tables'
 # items, which are derived, beside the truth's (story S6a3).

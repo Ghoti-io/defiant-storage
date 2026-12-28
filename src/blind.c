@@ -123,7 +123,9 @@ static GDEFSTOR_Result take_blind(void * ctx, const GDEFSTOR_ModelBlindHit * h) 
   if (h == NULL || (h->public_id == NULL && h->public_id_len != 0) ||
       (h->subject == NULL && h->subject_len != 0) || h->item == 0 ||
       h->valid_from == 0 || (h->valid_to != 0 && h->valid_to <= h->valid_from) ||
-      !gdefstor_model_lang_ok(h->language, h->language_len)) {
+      !gdefstor_model_lang_ok(
+          h->language_len != 0 ? h->language : h->source_language,
+          h->language_len != 0 ? h->language_len : h->source_language_len)) {
     return GDEFSTOR_ERR_CORRUPT;
   }
   if (out->n == out->cap) {
@@ -154,8 +156,11 @@ static GDEFSTOR_Result take_blind(void * ctx, const GDEFSTOR_ModelBlindHit * h) 
   o->subject_len = h->subject_len;
   o->key_id = h->key_id;
   o->version = h->version;
-  memcpy(o->lang, h->language, h->language_len);
-  o->lang_len = h->language_len;
+  /* A shared row is in the source language. */
+  o->lang_len = h->language_len != 0 ? h->language_len
+                                     : h->source_language_len;
+  memcpy(o->lang, h->language_len != 0 ? h->language : h->source_language,
+      o->lang_len);
   out->n += 1;
   return GDEFSTOR_OK;
 }
@@ -168,6 +173,10 @@ static int bhit_cmp(const void * ctx, size_t a, size_t b) {
   }
   if (c == 0) {
     c = cmp_u64(v[a].from, v[b].from);
+  }
+  if (c == 0) {
+    c = gdefstor_model_lang_cmp(v[a].lang, v[a].lang_len, v[b].lang,
+        v[b].lang_len);
   }
   return c;
 }
@@ -307,7 +316,9 @@ static GDEFSTOR_Result take_subject(void * ctx,
   if (h == NULL || h->type == NULL || h->type_len == 0 ||
       (h->public_id == NULL && h->public_id_len != 0) || h->item == 0 ||
       h->valid_from == 0 || (h->valid_to != 0 && h->valid_to <= h->valid_from) ||
-      !gdefstor_model_lang_ok(h->language, h->language_len)) {
+      !gdefstor_model_lang_ok(
+          h->language_len != 0 ? h->language : h->source_language,
+          h->language_len != 0 ? h->language_len : h->source_language_len)) {
     return GDEFSTOR_ERR_CORRUPT;
   }
   if (out->n == out->cap) {
@@ -337,8 +348,11 @@ static GDEFSTOR_Result take_subject(void * ctx,
   o->item = h->item;
   o->from = h->valid_from;
   o->to = h->valid_to;
-  memcpy(o->lang, h->language, h->language_len);
-  o->lang_len = h->language_len;
+  /* A shared row is in the source language. */
+  o->lang_len = h->language_len != 0 ? h->language_len
+                                     : h->source_language_len;
+  memcpy(o->lang, h->language_len != 0 ? h->language : h->source_language,
+      o->lang_len);
   out->n += 1;
   return GDEFSTOR_OK;
 }
@@ -425,6 +439,10 @@ static int shit_cmp(const void * ctx, size_t a, size_t b) {
   }
   if (c == 0) {
     c = cmp_u64(v[a].from, v[b].from);
+  }
+  if (c == 0) {
+    c = gdefstor_model_lang_cmp(v[a].lang, v[a].lang_len, v[b].lang,
+        v[b].lang_len);
   }
   return c;
 }
