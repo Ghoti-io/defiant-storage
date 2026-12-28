@@ -1332,3 +1332,130 @@ TEST(ModelSnapshotOom, EveryAllocationFailureIsReportedAndWritesNothing) {
   ModelClose(dst);
   ModelClose(src);
 }
+
+/* The item object of @p body beginning at or after @p start: its end. */
+inline size_t ObjectEnd(const std::string & body, size_t start) {
+  int depth = 0;
+  for (size_t i = start; i < body.size(); i++) {
+    depth += body[i] == '{' ? 1 : (body[i] == '}' ? -1 : 0);
+    if (depth == 0) {
+      return i + 1;
+    }
+  }
+  return std::string::npos;
+}
+
+/* Translation rows must stand on their language's root row and on the shared
+ * item, be of another language than the source, say a source revision no
+ * later than their own, and hold translatable values only; an entity's source
+ * language comes with its first revision. Each edit of an archive that
+ * imports is refused and writes nothing. */
+TEST_F(ModelSnapshot, ATranslationRowWithoutItsBaseIsRefused) {
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.menu", {
+      F("code", GDEFSTOR_FIELD_TEXT),
+      G("dishes", GDEFSTOR_FIELD_MULTIPLE,
+          {F("name", GDEFSTOR_FIELD_TEXT, GDEFSTOR_FIELD_TRANSLATABLE)})}));
+  ASSERT_EQ(GDEFSTOR_OK, Create("site.menu", "m1"));
+  Node en;
+  en.Set("code", Text("k"));
+  en.Add("dishes").Set("name", Text("soup"));
+  ASSERT_EQ(GDEFSTOR_OK, SaveTreeAs(store, "m1", 0, "en", Build(en)));
+  Node fr;
+  GDEFSTOR_Tree * t = nullptr;
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_entity_tree(store, kTenant, 2, "m1", 2, "en",
+      2, 0, &t));
+  Node x;
+  x.id = Read(t).kids["dishes"][0].id;
+  gdefstor_tree_free(t);
+  x.Set("name", Text("soupe"));
+  fr.Add("dishes", x);
+  ASSERT_EQ(GDEFSTOR_OK, SaveTreeAs(store, "m1", 1, "fr", Build(fr)));
+  const auto members = ZipMembers(snapshot_fixture::Export(store, kTenant));
+  std::string why;
+  /* The row of @p lang and @p item (0: the root) removed, or one text of it
+   * replaced. */
+  auto edited = [&](const std::string & lang, bool root,
+      const std::string & from, const std::string & to) {
+    auto out = members;
+    bool changed = false;
+    for (auto & m : out) {
+      const std::string key = "{\"lang\":\"" + lang + "\",\"group\":" +
+          (root ? "0," : "");
+      size_t at = m.second.find(key);
+      while (at != std::string::npos && !root &&
+             m.second.compare(at + key.size(), 2, "0,") == 0) {
+        at = m.second.find(key, at + 1);
+      }
+      if (at == std::string::npos) {
+        continue;
+      }
+      size_t end = ObjectEnd(m.second, at);
+      std::string row = m.second.substr(at, end - at);
+      if (from.empty()) {
+        if (m.second[end] == ',') {
+          end += 1;
+        }
+        else if (m.second[at - 1] == ',') {
+          at -= 1;
+        }
+        m.second.erase(at, end - at);
+      }
+      else {
+        size_t in = row.find(from);
+        EXPECT_NE(std::string::npos, in) << from << " in " << row;
+        if (in == std::string::npos) {
+          return out;
+        }
+        m.second.replace(at + in, from.size(), to);
+      }
+      changed = true;
+      break;
+    }
+    EXPECT_TRUE(changed) << lang << " " << from;
+    return out;
+  };
+  const struct {
+    const char * what;
+    std::vector<std::pair<std::string, std::string>> zip;
+  } cases[] = {
+      {"no root row of the language", edited("fr", true, "", "")},
+      {"no shared item", edited("", false, "", "")},
+      {"the source language", edited("fr", false, "\"lang\":\"fr\"",
+          "\"lang\":\"en\"")},
+      {"no source revision", edited("fr", false, "\"srev\":2", "\"srev\":0")},
+      {"a later source revision",
+          edited("fr", false, "\"srev\":2", "\"srev\":3")},
+  };
+  for (const auto & c : cases) {
+    EXPECT_EQ(GDEFSTOR_ERR_CORRUPT,
+        snapshot_fixture::Import(copy, kTenant, ZipOf(c.zip), &why)) << c.what;
+    EXPECT_EQ("", snapshot_fixture::Dump(copy, kTenant, GDEFSTOR_MODEL_TRUTH))
+        << c.what;
+  }
+  auto replaced = [&](const std::string & from, const std::string & to) {
+    auto out = members;
+    bool changed = false;
+    for (auto & m : out) {
+      size_t at = m.second.find(from);
+      if (at != std::string::npos) {
+        m.second.replace(at, from.size(), to);
+        changed = true;
+        break;
+      }
+    }
+    EXPECT_TRUE(changed) << from;
+    return out;
+  };
+  /* A shared value on a translation row, and a source with no revision or a
+   * revision with no source. */
+  auto shared = edited("fr", false, "\"values\":{",
+      "\"values\":{\"code\":\"k\",");
+  EXPECT_EQ(GDEFSTOR_ERR_CORRUPT,
+      snapshot_fixture::Import(copy, kTenant, ZipOf(shared), &why));
+  EXPECT_EQ(GDEFSTOR_ERR_CORRUPT, snapshot_fixture::Import(copy, kTenant,
+      ZipOf(replaced("\"source\":\"en\"", "\"source\":\"\"")), &why));
+  EXPECT_EQ("", snapshot_fixture::Dump(copy, kTenant, GDEFSTOR_MODEL_TRUTH));
+  EXPECT_EQ(GDEFSTOR_OK,
+      snapshot_fixture::Import(copy, kTenant, ZipOf(members), &why))
+      << why;
+}

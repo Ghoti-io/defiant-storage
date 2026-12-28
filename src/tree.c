@@ -818,12 +818,19 @@ static GDEFSTOR_Result parse_child(Parse * p, size_t item,
     }
     return parse_item(p, j, at, fi);
   }
-  /* An item of a multiple scalar: {"@id": n, "@v": value}, or a bare value. */
+  /* An item of a multiple scalar: {"@id": n, "@v": value}, or a bare value.
+   * An item with no value (a translation's, not translated) is {"@id": n}: a
+   * bare value that is an object, a personal one, has other names. */
   if (gtext_json_typeof(j) == GTEXT_JSON_OBJECT &&
-      gtext_json_object_get(j, "@v", 2) != NULL) {
+      (gtext_json_object_get(j, "@v", 2) != NULL ||
+          gtext_json_object_size(j) == 0 ||
+          (gtext_json_object_size(j) == 1 &&
+              gtext_json_object_get(j, "@id", 3) != NULL))) {
     const GTEXT_JSON_Value * idv = gtext_json_object_get(j, "@id", 3);
+    const GTEXT_JSON_Value * val = gtext_json_object_get(j, "@v", 2);
     uint64_t id = 0;
-    if (gtext_json_object_size(j) != (idv != NULL ? 2u : 1u)) {
+    if (gtext_json_object_size(j) !=
+        (idv != NULL ? 1u : 0u) + (val != NULL ? 1u : 0u)) {
       return GDEFSTOR_ERR_INVALID;
     }
     if (idv != NULL) {
@@ -836,7 +843,7 @@ static GDEFSTOR_Result parse_child(Parse * p, size_t item,
     if (rc != GDEFSTOR_OK) {
       return rc;
     }
-    return parse_scalar(p, at, f, 1, gtext_json_object_get(j, "@v", 2));
+    return val == NULL ? GDEFSTOR_OK : parse_scalar(p, at, f, 1, val);
   }
   rc = gdefstor_tree_add(p->tree, item, f->name, f->name_len, 0, &at);
   if (rc != GDEFSTOR_OK) {

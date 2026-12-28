@@ -580,8 +580,9 @@ typedef struct GDEFSTOR_LanguageTree {
   size_t size;              ///< `sizeof(GDEFSTOR_LanguageTree)`.
   const char * language;    ///< A language tag.
   size_t language_len;      ///< Its length.
-  /** The language's whole new tree, or NULL to remove the language: every
-   * item of it is closed, and it has no tree from this revision on. */
+  /** The language's whole new tree, or NULL to remove the language: its
+   * translations of shared items and its own per-language lists are closed
+   * (the shared items stay), and it has no tree from this revision on. */
   const GDEFSTOR_Tree * tree;
   /** Non-zero marks the source language. On revision 1 exactly one tree of
    * the save is marked, or the save has one tree, which is the source.

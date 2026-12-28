@@ -2341,6 +2341,46 @@ static int row_shape_ok(const GDEFSTOR_SnapModel * m, const SEnt * e,
   return 1;
 }
 
+/* Whether the versions of (@p group, @p item, @p lang) of entity @p e hold at
+ * every revision from @p from up to @p to (0: still open). Versions are sorted
+ * by group, item, language and first revision. */
+static int covered(const GDEFSTOR_SnapModel * m, const SEnt * e,
+    uint32_t group, uint64_t item, const char * lang, size_t lang_len,
+    uint64_t from, uint64_t to) {
+  const SVer * v = &m->vers[e->ver0];
+  size_t lo = 0;
+  size_t hi = e->nver;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    const SVer * x = &v[mid];
+    int c = x->group != group ? (x->group < group ? -1 : 1)
+            : x->item != item ? (x->item < item ? -1 : 1)
+            : gdefstor_model_lang_cmp(x->lang, x->lang_len, lang, lang_len);
+    if (c < 0 || (c == 0 && x->from <= from)) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  /* From the last version begun by @p from, then each that follows it. */
+  for (lo = lo == 0 ? 0 : lo - 1; lo < e->nver; lo++) {
+    const SVer * x = &v[lo];
+    if (x->group != group || x->item != item ||
+        !same(x->lang, x->lang_len, lang, lang_len) || x->from > from ||
+        (x->to != 0 && x->to <= from)) {
+      return 0;
+    }
+    if (x->to == 0) {
+      return 1;
+    }
+    if (to != 0 && x->to >= to) {
+      return 1;
+    }
+    from = x->to;
+  }
+  return 0;
+}
+
 /* One entity's revisions and versions, as an export of a real history
  * spells them: revisions 1 to the entity's revision, each with a commit
  * sequence; every version inside that range, ids within the last item,
@@ -2377,7 +2417,25 @@ static GDEFSTOR_Result check_entity(const GDEFSTOR_SnapModel * m,
       top = v->item;
     }
   }
-  return top <= e->last_item ? GDEFSTOR_OK : GDEFSTOR_ERR_CORRUPT;
+  if (top > e->last_item) {
+    return GDEFSTOR_ERR_CORRUPT;
+  }
+  /* A row of another language than the source's stands on that language's
+   * root row, and a translation on the shared item it translates. */
+  for (k = 0; k < e->nver; k++) {
+    const SVer * v = &m->vers[e->ver0 + k];
+    if (v->lang_len == 0 ||
+        same(v->lang, v->lang_len, e->source, e->source_len)) {
+      continue;
+    }
+    if (!covered(m, e, 0, 1, v->lang, v->lang_len, v->from, v->to) ||
+        (!gdefstor_model_group_localized(m->types[e->type_at].decl,
+             v->group) &&
+            !covered(m, e, v->group, v->item, "", 0, v->from, v->to))) {
+      return GDEFSTOR_ERR_CORRUPT;
+    }
+  }
+  return GDEFSTOR_OK;
 }
 
 GDEFSTOR_Result gdefstor_snap_model_check(GDEFSTOR_SnapModel * m) {

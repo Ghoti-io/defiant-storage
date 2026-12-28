@@ -1251,6 +1251,9 @@ static int personal_of(const GDEFSTOR_MField * d) {
          d->subject != NULL;
 }
 
+static GDEFSTOR_Result check_lists(const Save * s,
+    const GDEFSTOR_TreeNode * n, size_t fi);
+
 /* An item the tree names under a retired field may only restate what is
  * stored: the same item, under the same parent, with the same values. @p lang
  * is the tree's language: a translation's translatable values are its own. */
@@ -1267,6 +1270,12 @@ static GDEFSTOR_Result check_restated(Save * s, const GDEFSTOR_Tree * tree,
   size_t k;
   if (b == NULL || b->group != owner->group || b->parent != parent_id) {
     return GDEFSTOR_ERR_INVALID;
+  }
+  {
+    GDEFSTOR_Result rc = check_lists(s, n, fi);
+    if (rc != GDEFSTOR_OK) {
+      return rc;
+    }
   }
   if (rl_len == 0 && !is_source(s, lang, lang_len)) {
     tr = row_at(s, base_row(s, n->id, lang, lang_len));
@@ -4022,11 +4031,11 @@ static int list_in(const Items * it, uint32_t g, uint64_t parent,
   return 0;
 }
 
-/* Whether column @p c of rows @p a and @p b differs in a way their lists'
- * items do not already say. A list's marker does only when neither side has an
- * item of it: no list on one side and an empty one on the other. */
-static int column_differs(const GDEFSTOR_Type * t, const Items * in_a,
-    const Items * in_b, const Item * a, const Item * b, uint32_t c,
+/* Whether column @p c of rows @p a (before) and @p b differs in a way their
+ * lists' items do not already say. A list's marker does not when it is set on
+ * @p b over items that say so themselves; a marker cleared, or set over an
+ * empty list, does. */
+static int column_differs(const GDEFSTOR_Type * t, const Items * in_b, const Item * a, const Item * b, uint32_t c,
     const char * source, size_t source_len) {
   const GDEFSTOR_MField * f;
   const char * lang = a->lang_len != 0 ? a->lang : source;
@@ -4041,12 +4050,11 @@ static int column_differs(const GDEFSTOR_Type * t, const Items * in_a,
   if (!gdefstor_model_marker(f, a->group)) {
     return 1;
   }
-  return !list_in(in_a, f->group, a->item, lang, lang_len) &&
+  return base_col(b, c)->type == 0 ||
          !list_in(in_b, f->group, b->item, lang, lang_len);
 }
 
-static unsigned item_delta(const GDEFSTOR_Type * t, const Items * in_a,
-    const Items * in_b, const Item * a, const Item * b, const char * source,
+static unsigned item_delta(const GDEFSTOR_Type * t, const Items * in_b, const Item * a, const Item * b, const char * source,
     size_t source_len) {
   unsigned what = 0;
   size_t c;
@@ -4061,7 +4069,7 @@ static unsigned item_delta(const GDEFSTOR_Type * t, const Items * in_a,
     what |= GDEFSTOR_DIFF_SOURCE_REVISION;
   }
   for (c = 0; c < n; c++) {
-    if (column_differs(t, in_a, in_b, a, b, (uint32_t)c, source, source_len)) {
+    if (column_differs(t, in_b, a, b, (uint32_t)c, source, source_len)) {
       what |= GDEFSTOR_DIFF_VALUES;
     }
   }
@@ -4170,7 +4178,7 @@ GDEFSTOR_Result gdefstor_entity_diff(GDEFSTOR_Store * store,
       which = y;
       j += 1;
     } else {
-      unsigned what = item_delta(type, &a, &b, x, y, e.source, e.source_len);
+      unsigned what = item_delta(type, &b, x, y, e.source, e.source_len);
       i += 1;
       j += 1;
       if (what == 0) {

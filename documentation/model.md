@@ -192,7 +192,8 @@ not this; they stay deferred.
 - **A changed subject** (a translatable personal value's subject field now
   names someone else) closes each translation of that value in the same
   revision, unless the save gives one sealed for the new subject. History
-  keeps the old ones.
+  keeps the old ones. Where that closes the last item of a per-language
+  personal list, the language no longer has a list there.
 - **Limits.** An entity holds trees in at most
   `GDEFSTOR_MODEL_MAX_LANGUAGES` (64) languages at once; a save that would
   leave more is `GDEFSTOR_ERR_LIMIT` and writes nothing. That is a cap per

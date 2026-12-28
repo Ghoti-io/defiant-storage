@@ -1501,6 +1501,315 @@ TEST_F(ModelLanguageBlind, AChangedSubjectClosesTheTranslation) {
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, save(3, &en, nullptr));
 }
 
+/* Save one built tree as @p lang, recording @p source_revision (0: this
+ * save's); the tree is freed. */
+inline GDEFSTOR_Result SaveTreeAs(GDEFSTOR_Store * store,
+    const std::string & pid, uint64_t base, const std::string & lang,
+    GDEFSTOR_Tree * t, uint64_t source_revision = 0) {
+  GDEFSTOR_LanguageTree lt;
+  std::memset(&lt, 0, sizeof lt);
+  lt.size = sizeof lt;
+  lt.language = lang.data();
+  lt.language_len = lang.size();
+  lt.tree = t;
+  lt.source_revision = source_revision;
+  GDEFSTOR_RevisionMeta m = Meta("u1", 7000 + static_cast<int64_t>(base));
+  GDEFSTOR_Result rc = snapshot_fixture::InWrite(store, kTenant,
+      [&](GDEFSTOR_Write * w) {
+    return gdefstor_entity_save_languages(w, pid.data(), pid.size(), base, &m,
+        &lt, 1, nullptr);
+  });
+  gdefstor_tree_free(t);
+  return rc;
+}
+
+/* Whether @p pid's tree in @p lang has the list "words". */
+inline int HasWords(GDEFSTOR_Store * store, const std::string & pid,
+    const std::string & lang, uint64_t rev = 0) {
+  GDEFSTOR_Tree * t = nullptr;
+  EXPECT_EQ(GDEFSTOR_OK, gdefstor_entity_tree(store, kTenant, 2, pid.data(),
+      pid.size(), lang.data(), lang.size(), rev, &t));
+  int out = -1;
+  EXPECT_EQ(GDEFSTOR_OK, gdefstor_tree_has_list(t, 0, "words", 5, &out));
+  gdefstor_tree_free(t);
+  return out;
+}
+
+/* "what/field" of each item of the diff of @p lang from @p from to @p to. */
+inline std::vector<std::string> DiffOf(GDEFSTOR_Store * store,
+    const std::string & pid, const std::string & lang, uint64_t from,
+    uint64_t to) {
+  std::vector<std::string> out;
+  GDEFSTOR_Diff * d = nullptr;
+  EXPECT_EQ(GDEFSTOR_OK, gdefstor_entity_diff(store, kTenant, 2, pid.data(),
+      pid.size(), lang.data(), lang.size(), from, to, &d));
+  for (size_t i = 0; i < gdefstor_diff_count(d); i++) {
+    GDEFSTOR_DiffItem x;
+    std::memset(&x, 0, sizeof x);
+    x.size = sizeof x;
+    EXPECT_EQ(GDEFSTOR_OK, gdefstor_diff_item(d, i, &x));
+    out.push_back(std::to_string(x.kind) + ":" + std::to_string(x.what) + ":" +
+        std::string(x.field, x.field_len));
+  }
+  gdefstor_diff_free(d);
+  return out;
+}
+
+/* An item of a translatable multiple a translation says nothing of is written
+ * {"@id":n}, and both a tree's JSON and a draft read it back. */
+TEST_F(ModelShared, AnUntranslatedItemRoundTripsThroughJsonAndADraft) {
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.tones", {F("tones", GDEFSTOR_FIELD_TEXT,
+      GDEFSTOR_FIELD_MULTIPLE | GDEFSTOR_FIELD_TRANSLATABLE)}));
+  ASSERT_EQ(GDEFSTOR_OK, Create("site.tones", "n1"));
+  Node en;
+  en.Add("tones", One(Text("red")));
+  en.Add("tones", One(Text("blue")));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("n1", 0, {{"en", &en}}));
+  Node none;
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("n1", 1, {{"fr", &none}}));
+  Node fr = In("n1", "fr");
+  ASSERT_EQ(2u, fr.kids["tones"].size());
+  fr.kids["tones"][1].Set("", Text("bleu"));
+  GDEFSTOR_Type * type = nullptr;
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_type_get(store, kTenant, 2, "site.tones", 10,
+      &type));
+  GDEFSTOR_Tree * t = Build(fr);
+  uint8_t * j = nullptr;
+  size_t len = 0;
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_tree_to_json(type, t, &j, &len));
+  gdefstor_tree_free(t);
+  GDEFSTOR_Tree * back = nullptr;
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_tree_from_json(type, j, len, nullptr, &back))
+      << std::string(reinterpret_cast<const char *>(j), len);
+  Node got = Read(back);
+  gdefstor_tree_free(back);
+  ASSERT_EQ(2u, got.kids["tones"].size());
+  EXPECT_EQ(fr.kids["tones"][0], got.kids["tones"][0]);
+  EXPECT_EQ(fr.kids["tones"][1], got.kids["tones"][1]);
+  GDEFSTOR_DraftTree d;
+  std::memset(&d, 0, sizeof d);
+  d.size = sizeof d;
+  d.language = "fr";
+  d.language_len = 2;
+  d.json = j;
+  d.json_len = len;
+  ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
+    return gdefstor_draft_put(w, nullptr, 0, "n1", 2, 2, kStamp, kStampLen, &d,
+        1);
+  }));
+  GDEFSTOR_RevisionMeta m = Meta("u1", 8000);
+  ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
+    return gdefstor_draft_apply(w, "n1", 2, &m, nullptr);
+  }));
+  got = In("n1", "fr");
+  EXPECT_EQ(0u, got.kids["tones"][0].vals.count(""));
+  EXPECT_EQ("bleu", got.kids["tones"][1].vals[""].b);
+  gdefstor_bytes_free(nullptr, j);
+  gdefstor_type_free(type);
+}
+
+/* A list dropped with its items is not the same difference as one emptied. */
+TEST_F(ModelShared, ADroppedListDiffersFromAnEmptiedOne) {
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.words", {F("words",
+      GDEFSTOR_FIELD_TEXT,
+      GDEFSTOR_FIELD_MULTIPLE | GDEFSTOR_FIELD_PER_LANGUAGE)}));
+  Node en;
+  en.Add("words", One(Text("a")));
+  auto diff = [&](const std::string & pid, bool keep) {
+    EXPECT_EQ(GDEFSTOR_OK, Create("site.words", pid.c_str()));
+    EXPECT_EQ(GDEFSTOR_OK, SaveLangs(pid, 0, {{"en", &en}}));
+    GDEFSTOR_Tree * t = Build(Node());
+    if (keep) {
+      EXPECT_EQ(GDEFSTOR_OK, gdefstor_tree_set_list(t, 0, "words", 5));
+    }
+    EXPECT_EQ(GDEFSTOR_OK, SaveTreeAs(store, pid, 1, "en", t));
+    EXPECT_EQ(keep ? 1 : 0, HasWords(store, pid, "en") != 0 ? 1 : 0);
+    return DiffOf(store, pid, "en", 1, 2);
+  };
+  std::vector<std::string> emptied = diff("w1", true);
+  std::vector<std::string> dropped = diff("w2", false);
+  EXPECT_EQ(1u, emptied.size());
+  EXPECT_EQ(2u, dropped.size());
+}
+
+/* No list, an empty one and one with items are three states, each a revision
+ * with a difference from the one before. */
+TEST_F(ModelShared, AListGoesFromAbsentToEmptyToItemsAndBack) {
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.words", {F("words",
+      GDEFSTOR_FIELD_TEXT,
+      GDEFSTOR_FIELD_MULTIPLE | GDEFSTOR_FIELD_PER_LANGUAGE)}));
+  ASSERT_EQ(GDEFSTOR_OK, Create("site.words", "w1"));
+  Node none;
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("w1", 0, {{"en", &none}}));
+  auto empty = [&](uint64_t base) {
+    GDEFSTOR_Tree * t = Build(none);
+    EXPECT_EQ(GDEFSTOR_OK, gdefstor_tree_set_list(t, 0, "words", 5));
+    return SaveTreeAs(store, "w1", base, "en", t);
+  };
+  Node some;
+  some.Add("words", One(Text("a")));
+  ASSERT_EQ(GDEFSTOR_OK, empty(1));
+  ASSERT_EQ(GDEFSTOR_OK, SaveTreeAs(store, "w1", 2, "en", Build(some)));
+  ASSERT_EQ(GDEFSTOR_OK, empty(3));
+  ASSERT_EQ(GDEFSTOR_OK, SaveTreeAs(store, "w1", 4, "en", Build(none)));
+  EXPECT_EQ(5u, Head("w1"));
+  const bool has[] = {false, true, true, true, false};
+  for (uint64_t r = 1; r <= 5; r++) {
+    EXPECT_EQ(has[r - 1], HasWords(store, "w1", "en", r) != 0) << r;
+    if (r > 1) {
+      EXPECT_FALSE(DiffOf(store, "w1", "en", r - 1, r).empty()) << r;
+    }
+  }
+}
+
+/* A draft's empty list is applied, for a new language and for one that had no
+ * list. */
+TEST_F(ModelShared, ADraftsEmptyListIsApplied) {
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.words", {F("words",
+      GDEFSTOR_FIELD_TEXT,
+      GDEFSTOR_FIELD_MULTIPLE | GDEFSTOR_FIELD_PER_LANGUAGE)}));
+  ASSERT_EQ(GDEFSTOR_OK, Create("site.words", "w1"));
+  Node none;
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("w1", 0, {{"en", &none}}));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("w1", 1, {{"fr", &none}}));
+  GDEFSTOR_Type * type = nullptr;
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_type_get(store, kTenant, 2, "site.words", 10,
+      &type));
+  GDEFSTOR_Tree * t = Build(none);
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_tree_set_list(t, 0, "words", 5));
+  uint8_t * j = nullptr;
+  size_t len = 0;
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_tree_to_json(type, t, &j, &len));
+  gdefstor_tree_free(t);
+  GDEFSTOR_DraftTree d[2];
+  std::memset(d, 0, sizeof d);
+  d[0].size = sizeof d[0];
+  d[0].language = "de";
+  d[0].language_len = 2;
+  d[0].json = j;
+  d[0].json_len = len;
+  d[1] = d[0];
+  d[1].language = "fr";
+  ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
+    return gdefstor_draft_put(w, nullptr, 0, "w1", 2, 2, kStamp, kStampLen, d,
+        2);
+  }));
+  GDEFSTOR_RevisionMeta m = Meta("u1", 8000);
+  ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
+    return gdefstor_draft_apply(w, "w1", 2, &m, nullptr);
+  }));
+  EXPECT_NE(0, HasWords(store, "w1", "de"));
+  EXPECT_NE(0, HasWords(store, "w1", "fr"));
+  EXPECT_EQ(0, HasWords(store, "w1", "en"));
+  gdefstor_bytes_free(nullptr, j);
+  gdefstor_type_free(type);
+}
+
+/* A source revision a caller states is recorded; one past the save's own is
+ * refused; recording another is a difference of its own. */
+TEST_F(ModelShared, AStatedSourceRevisionIsRecorded) {
+  Node fr = Translation("fr");
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID,
+      SaveTreeAs(store, "c1", 1, "fr", Build(fr), 3));
+  EXPECT_EQ(1u, HeadOf());
+  ASSERT_EQ(GDEFSTOR_OK, SaveTreeAs(store, "c1", 1, "fr", Build(fr), 1));
+  for (const auto & kv : SourceRevisions(store, "c1", "fr")) {
+    EXPECT_EQ(1u, kv.second) << "item " << kv.first;
+  }
+  Node same = In("c1", "fr");
+  ASSERT_EQ(GDEFSTOR_OK, SaveTreeAs(store, "c1", 2, "fr", Build(same), 3));
+  EXPECT_EQ(3u, HeadOf());
+  for (const auto & kv : SourceRevisions(store, "c1", "fr")) {
+    EXPECT_EQ(3u, kv.second) << "item " << kv.first;
+  }
+  std::vector<std::string> d = DiffOf(store, "c1", "fr", 2, 3);
+  ASSERT_FALSE(d.empty());
+  const std::string only = std::to_string(GDEFSTOR_DIFF_CHANGED) + ":" +
+      std::to_string(GDEFSTOR_DIFF_SOURCE_REVISION) + ":";
+  for (const std::string & x : d) {
+    EXPECT_EQ(0u, x.find(only)) << x;
+  }
+}
+
+/* An item restated under a retired group names only lists the type has. */
+TEST_F(ModelShared, ARestatedItemsListNamesAreChecked) {
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.old", {
+      F("title", GDEFSTOR_FIELD_TEXT),
+      G("lines", GDEFSTOR_FIELD_MULTIPLE, {F("p", GDEFSTOR_FIELD_TEXT)})}));
+  ASSERT_EQ(GDEFSTOR_OK, Create("site.old", "o1"));
+  Node en;
+  en.Set("title", Text("t"));
+  en.Add("lines").Set("p", Text("x"));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("o1", 0, {{"en", &en}}));
+  ASSERT_EQ(GDEFSTOR_OK,
+      Declare("site.old", {F("title", GDEFSTOR_FIELD_TEXT)}));
+  Node now = In("o1", "en");
+  now.Set("title", Text("u"));
+  GDEFSTOR_Tree * t = Build(now);
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_tree_set_list(t, 1, "nope", 4));
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, SaveTreeAs(store, "o1", 1, "en", t));
+  EXPECT_EQ(GDEFSTOR_OK, SaveTreeAs(store, "o1", 1, "en", Build(now)));
+}
+
+/* Another subject closes another language's personal values: its own
+ * per-language list, and its translations of a translatable multiple. */
+TEST_F(ModelLanguageBlind, AChangedSubjectClosesListsInOtherLanguages) {
+  Field notes = F("notes", GDEFSTOR_FIELD_TEXT, GDEFSTOR_FIELD_PERSONAL |
+      GDEFSTOR_FIELD_MULTIPLE | GDEFSTOR_FIELD_PER_LANGUAGE);
+  notes.subject = "donor";
+  Field tags = F("tags", GDEFSTOR_FIELD_TEXT, GDEFSTOR_FIELD_PERSONAL |
+      GDEFSTOR_FIELD_MULTIPLE | GDEFSTOR_FIELD_TRANSLATABLE);
+  tags.subject = "donor";
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.gift",
+      {F("donor", GDEFSTOR_FIELD_REFERENCE), notes, tags}));
+  ASSERT_EQ(GDEFSTOR_OK, Create("site.gift", "g1"));
+  auto sealed = [&](const char * plain, const char * subject) {
+    Node x;
+    Seal(x, "", plain, subject);
+    return x;
+  };
+  Node en;
+  en.Set("donor", Ref("s1"));
+  en.Add("notes", sealed("a", "s1"));
+  en.Add("tags", sealed("b", "s1"));
+  ASSERT_EQ(GDEFSTOR_OK, SaveTreeAs(store, "g1", 0, "en", Build(en)));
+  auto in = [&](const char * lang, uint64_t rev = 0) {
+    GDEFSTOR_Tree * t = nullptr;
+    EXPECT_EQ(GDEFSTOR_OK, gdefstor_entity_tree(store, kTenant, 2, "g1", 2,
+        lang, 2, rev, &t));
+    Node n = t == nullptr ? Node() : Read(t);
+    gdefstor_tree_free(t);
+    return n;
+  };
+  Node source = in("en");
+  Node fr;
+  fr.Add("notes", sealed("c", "s1"));
+  Node tag = sealed("d", "s1");
+  tag.id = source.kids["tags"][0].id;
+  fr.Add("tags", tag);
+  ASSERT_EQ(GDEFSTOR_OK, SaveTreeAs(store, "g1", 1, "fr", Build(fr)));
+  Node before = in("fr");
+  ASSERT_EQ(1u, before.kids["notes"].size());
+  ASSERT_EQ(1u, before.kids["tags"][0].vals.count(""));
+  Node next = in("en");
+  next.Set("donor", Ref("s2"));
+  Seal(next.kids["notes"][0], "", "a", "s2");
+  Seal(next.kids["tags"][0], "", "b", "s2");
+  ASSERT_EQ(GDEFSTOR_OK, SaveTreeAs(store, "g1", 2, "en", Build(next)));
+  Node after = in("fr");
+  EXPECT_EQ(0u, after.kids["notes"].size());
+  ASSERT_EQ(1u, after.kids["tags"].size());
+  EXPECT_EQ(0u, after.kids["tags"][0].vals.count(""));
+  GDEFSTOR_Tree * t = nullptr;
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_entity_tree(store, kTenant, 2, "g1", 2, "fr",
+      2, 0, &t));
+  int has = -1;
+  EXPECT_EQ(GDEFSTOR_OK, gdefstor_tree_has_list(t, 0, "notes", 5, &has));
+  EXPECT_EQ(0, has);
+  gdefstor_tree_free(t);
+  EXPECT_EQ(before, in("fr", 2));
+}
+
 /* ---- the sweep ------------------------------------------------------------ */
 
 class ModelLanguageSweep : public ModelLanguage {};
