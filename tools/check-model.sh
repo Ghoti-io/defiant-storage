@@ -456,4 +456,31 @@ plant_stale stale-object src/model.c testModel \
   '  if (!langs_text_ok(r->languages, r->languages_len) ||
       (r->schema_len != 0 && !gdefstor_schema_ok(r->schema, r->schema_len))) {'
 
+# The commit does not ask the target rule.
+plant commit-check-skipped src/model.c testModel \
+  'ModelTargets.AValueIsARecordOfAListedType' \
+  '    refused = gdefstor_write_check(write, NULL, 0);' \
+  '    refused = GDEFSTOR_OK;'
+
+# A draft's references are not read.
+plant draft-targets-not-checked src/model.c testModel \
+  'ModelTargets.ADraftIsHeldWhenItIsPut' \
+  '  if (rc == GDEFSTOR_OK && type_targeted(type)) {
+    dc.c = c;' \
+  '  if (rc == GDEFSTOR_OK && type_targeted(type) && 0) {
+    dc.c = c;'
+
+# The scan of a narrowed field leaves out what the write touched, and what it
+# touched is not checked on its own.
+plant touched-id-not-checked src/model.c testModel \
+  'ModelTargets.ANarrowingIsRefusedWhileAValueStillPointsOutside' \
+  '    rc = check_record(c, write->touched.v[i].p, write->touched.v[i].len);' \
+  '    rc = GDEFSTOR_OK;'
+
+# A snapshot is imported whatever its references name.
+plant snapshot-targets-not-checked src/model_snapshot.c testModel \
+  'ModelTargets.ASnapshotWithAValueOutsideItsListIsNotImported' \
+  '    rc = check_targets(m, by_pid, reason, cap);' \
+  '    rc = ((void)reason, (void)cap, GDEFSTOR_OK);'
+
 plant_finish
