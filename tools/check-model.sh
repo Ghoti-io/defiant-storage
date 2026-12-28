@@ -117,8 +117,9 @@ plant blind-row-for-unchanged src/model.c testModel \
 # taken for the item, whichever version of it the row indexes.
 plant blind-older-version src/model_query.c testModel \
   'ModelBlind.EqualityMatchesOnlyTheCurrentVersion ModelBlind.ARevertBringsBackTheBlindRowsOfTheValuesItRestores' \
-  '    if (held != GDEFSTOR_NONE && s->items[held].from == b->from &&' \
-  '    if (held != GDEFSTOR_NONE &&'
+  '    if (held->from == b->from &&
+        same_lang(held->lang, held->lang_len, b->lang, b->lang_len)) {' \
+  '    if (same_lang(held->lang, held->lang_len, b->lang, b->lang_len)) {'
 
 # A blind row put back for a version that does not exist: the item's version
 # that holds at that revision is taken, whichever revision it began in, so
@@ -131,26 +132,45 @@ plant blind-put-any-version src/model.c testModel \
 # A query reading another language: the reference engine keeps every
 # language's items, so a field predicate or a sort sees them all (story S6a2).
 plant language-other-read src/model_query.c testModel \
-  'ModelLanguage.AQueryReadsOnlyItsLanguage ModelSharedSweep.SeededHistoriesAgreeWithAModel' \
-  '                   ? in_language(e, it->lang, it->lang_len)
-                   : it->lang_len == 0;' \
-  '                   ? 1
-                   : it->lang_len == 0;'
+  'ModelLanguage.AQueryReadsItsOrderAndThenTheSource ModelSharedSweep.SeededHistoriesAgreeWithAModel' \
+  '    if (localized ? !list_shown(&r, it) : it->lang_len != 0) {' \
+  '    if (localized && !list_shown(&r, it)) {'
 
-# A missing language matching: a translatable field with no translation in the
-# query's language falls back to the source's value instead of reading as
-# absent.
-plant language-missing-matches src/model_query.c testModel \
-  'ModelLanguage.AnEntityWithNoTreeInTheLanguageMatchesNoField' \
-  '      gdefstor_model_value_clear(e->alloc, &it->vals[c]);
-      memset(&it->vals[c], 0, sizeof it->vals[c]);
-      if (tr != NULL && c < tr->nvals) {' \
-  '      if (tr == NULL) {
-        continue;
-      }
-      gdefstor_model_value_clear(e->alloc, &it->vals[c]);
-      memset(&it->vals[c], 0, sizeof it->vals[c]);
-      if (tr != NULL && c < tr->nvals) {'
+# A translatable field with no value in any language of the order reads as
+# absent, not as the source's.
+plant language-missing-is-no-value src/model_query.c testModel \
+  'ModelLanguage.AnEntityWithNoTreeInTheLanguageIsReadFromItsSource' \
+  '      return tr;
+    }
+  }
+  return base;' \
+  '      return tr;
+    }
+  }
+  if (r->n > 0) {
+    static const SItem none;
+    return &none;
+  }
+  return base;'
+
+# The source does not stop the order: a language after it is consulted.
+plant source-does-not-stop-the-order src/model_query.c testModel \
+  'ModelFallback.EachValueFallsBackOnItsOwnAndTheSourceStopsTheOrder' \
+  '  r.n = 0;
+  while (r.n < n && !same_lang(order[r.n].tag, order[r.n].len, s->source,
+                        s->source_len)) {
+    r.n += 1;
+  }' \
+  '  r.n = n;'
+
+# A blind match on a value that is not the one shown: a blind row of the
+# source's value counts beside a translation's.
+plant hidden-value-blind-matched src/model_query.c testModel \
+  'ModelLanguageBlind.BlindRowsAndSubjectsNameTheirLanguage' \
+  '    if (held->from == b->from &&
+        same_lang(held->lang, held->lang_len, b->lang, b->lang_len)) {' \
+  '    if (held->from == b->from ||
+        !same_lang(held->lang, held->lang_len, b->lang, b->lang_len)) {'
 
 # An unchanged row rewritten: a save gets a new version of its first row
 # whether or not that row changed.
@@ -246,12 +266,13 @@ plant snapshot-import-resets-a-counter src/model_snapshot.c testModel \
   '        c->name, c->name_len,
         c->kind == GDEFSTOR_MODEL_COUNTER ? 0 : c->value);'
 
-# An EXISTS read in the query's language, whatever language it names (story
-# S6b: relation rows are kept in one language, the outer list in another).
-plant exists-language-ignored src/model_query.c testModel \
-  'ModelQuery.AnExistsReadsTheLanguageItNames' \
-  '    if (x->exists_language != NULL) {' \
-  '    if (x->exists_language != NULL && 0) {'
+# An operand flagged to read the source read in the query's order instead: a
+# relation kept in one language, or a grant beside a list in another.
+plant source-flag-ignored src/model_query.c testModel \
+  'ModelQuery.AnOperandFlaggedSourceReadsTheSourceWhateverTheOrder' \
+  '  view = &s->view[(o->flags & GDEFSTOR_QUERY_SOURCE) != 0 ? VIEW_SOURCE
+                                                          : VIEW_ORDER];' \
+  '  view = &s->view[VIEW_ORDER];'
 
 # A flagged field with no value read as no value, not as the empty text.
 plant empty-if-none-ignored src/model_query.c testModel \
