@@ -110,6 +110,12 @@ below are `GDEFSTOR_ERR_LIMIT`.
 | sort keys | 4 |
 | page size | 1000; a larger limit is clamped, 0 means every match |
 
+A SQL backend has one cap more: the values one statement may bind, which its
+database sets. A value is bound once for each language of the order it is
+looked for in, so a query inside every cap above can still be
+`GDEFSTOR_ERR_LIMIT` there when many languages meet many constants. The scan
+has no such cap.
+
 The query sees the last commit and checks no permission: the caller of the
 port is the trusted layer, and a caller that serves a visitor puts the
 visitor's access filter into the tree.

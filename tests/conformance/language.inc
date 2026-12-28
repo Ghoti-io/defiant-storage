@@ -2662,3 +2662,74 @@ TEST_F(ModelFallback, EveryListStaysMarked) {
   Node n;
   EXPECT_EQ(GDEFSTOR_OK, TreeIn("o1", "en", 0, &n));
 }
+
+/* ---- blind equality over fallback ---------------------------------------- */
+
+/* Personal values of each language's own: a list at the root, one under a
+ * shared group, and a translatable multiple. A blind equality matches the
+ * values the order shows and no other. */
+TEST_F(ModelLanguageBlind, ABlindEqualityMatchesTheLanguageShown) {
+  const char * const kSecret = "site.secret";
+  const uint32_t per = GDEFSTOR_FIELD_PERSONAL | GDEFSTOR_FIELD_MULTIPLE |
+      GDEFSTOR_FIELD_PER_LANGUAGE;
+  const uint32_t tr = GDEFSTOR_FIELD_PERSONAL | GDEFSTOR_FIELD_MULTIPLE |
+      GDEFSTOR_FIELD_TRANSLATABLE;
+  ASSERT_EQ(GDEFSTOR_OK, Declare(kSecret,
+      {F("nick", GDEFSTOR_FIELD_TEXT, per),
+          F("aliases", GDEFSTOR_FIELD_TEXT, tr),
+          G("lines", GDEFSTOR_FIELD_MULTIPLE,
+              {F("tag", GDEFSTOR_FIELD_TEXT),
+                  F("pins", GDEFSTOR_FIELD_TEXT, per)})}));
+  Node en;
+  en.Add("nick", Email("nick-en", "s1"));
+  en.Add("aliases", Email("one-en", "s1"));
+  en.Add("aliases", Email("two-en", "s1"));
+  Node & line = en.Add("lines");
+  line.Set("tag", Text("x"));
+  line.Add("pins", Email("pin-en", "s1"));
+  Put(kSecret, "k1", en);
+  GDEFSTOR_Tree * t = nullptr;
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_entity_tree(store, kTenant, 2, "k1", 2,
+      "en", 2, 0, &t));
+  Node got = Read(t);
+  gdefstor_tree_free(t);
+  Node fr;
+  fr.Add("nick", Email("nick-fr", "s1"));
+  Node alias = Email("one-fr", "s1");
+  alias.id = got.kids["aliases"][0].id;
+  fr.Add("aliases", alias);
+  Node & fl = fr.Add("lines");
+  fl.id = got.kids["lines"][0].id;
+  fl.Add("pins", Email("pin-fr", "s1"));
+  ASSERT_EQ(GDEFSTOR_OK, SaveTreeAs(store, "k1", 1, "fr", Build(fr)));
+  const Answer one = Ids({"k1"}, 1);
+  const Answer none = Ids({}, 0);
+  auto blind = [&](const char * order, const char * field,
+                   const std::string & plain, int flags = 0) {
+    Q q;
+    GDEFSTOR_QueryOperand o = q.Field(field);
+    o.flags = flags;
+    return Ask(store, kSecret, q.Cmp(GDEFSTOR_QUERY_BLIND, o,
+        q.Mac(MacOf(plain))), {}, 0, 0, order);
+  };
+  for (const char * field : {"nick", "lines.pins"}) {
+    const std::string p = field[0] == 'n' ? "nick" : "pin";
+    EXPECT_EQ(one, blind("fr", field, p + "-fr")) << field;
+    EXPECT_EQ(none, blind("fr", field, p + "-en")) << field;
+    EXPECT_EQ(one, blind("de", field, p + "-en")) << field;
+    EXPECT_EQ(none, blind("de", field, p + "-fr")) << field;
+    EXPECT_EQ(one, blind("", field, p + "-en")) << field;
+    EXPECT_EQ(none, blind("", field, p + "-fr")) << field;
+    EXPECT_EQ(one, blind("fr", field, p + "-en", GDEFSTOR_QUERY_SOURCE))
+        << field;
+    EXPECT_EQ(none, blind("fr", field, p + "-fr", GDEFSTOR_QUERY_SOURCE))
+        << field;
+  }
+  /* The first item translated, the second not. */
+  EXPECT_EQ(one, blind("fr", "aliases", "one-fr"));
+  EXPECT_EQ(none, blind("fr", "aliases", "one-en"));
+  EXPECT_EQ(one, blind("fr", "aliases", "two-en"));
+  EXPECT_EQ(one, blind("de", "aliases", "one-en"));
+  EXPECT_EQ(none, blind("de", "aliases", "one-fr"));
+  EXPECT_EQ(one, blind("fr", "aliases", "one-en", GDEFSTOR_QUERY_SOURCE));
+}
