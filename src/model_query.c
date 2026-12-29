@@ -581,10 +581,8 @@ GDEFSTOR_Result operand_set(Engine * e, const GDEFSTOR_QueryOperand * o,
     s = outer;
     t = e->plan->type;
   }
-  view = &s->view[(o->flags & GDEFSTOR_QUERY_SOURCE) != 0 ? VIEW_SOURCE
-                                                          : VIEW_ORDER];
-  switch (o->kind) {
-  case GDEFSTOR_QUERY_VALUES:
+  /* A VALUES operand is read with no record, so before any view of one. */
+  if (o->kind == GDEFSTOR_QUERY_VALUES) {
     for (i = 0; i < o->value_count; i++) {
       GDEFSTOR_Result rc = set_add(e, out, &o->values[i]);
       if (rc != GDEFSTOR_OK) {
@@ -592,6 +590,10 @@ GDEFSTOR_Result operand_set(Engine * e, const GDEFSTOR_QueryOperand * o,
       }
     }
     return GDEFSTOR_OK;
+  }
+  view = &s->view[(o->flags & GDEFSTOR_QUERY_SOURCE) != 0 ? VIEW_SOURCE
+                                                          : VIEW_ORDER];
+  switch (o->kind) {
   case GDEFSTOR_QUERY_FIELD: {
     size_t fi;
     uint32_t group;

@@ -270,8 +270,6 @@ static GDEFSTOR_Result pred_get(Nested * x, const GDEFSTOR_QueryNode * n,
   p->type = type;
   p->q.size = sizeof p->q;
   p->q.where = n;
-  p->q.languages = x->q->languages;
-  p->q.language_count = x->q->language_count;
   p->plan.alloc = x->alloc;
   p->plan.type = x->plan->types[type];
   p->plan.query = &p->q;

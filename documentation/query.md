@@ -172,8 +172,9 @@ The answer is one row per base record and per list item, depth first, with the
 list each item is in, its number in it and the list's total before the cap.
 Columns are facts and field values of a row's own record and of the records it
 follows, or **tests**: a `where` predicate answered for that record. A
-`row_budget` bounds the whole answer: over it the call is
-`GDEFSTOR_ERR_BUDGET` and returns nothing.
+`row_budget` bounds the rows returned, base rows and items together: over it
+the call is `GDEFSTOR_ERR_BUDGET` and returns nothing. It does not bound the
+records a backend reads or sorts to find those rows.
 
 The call checks no permission. A caller that serves a visitor puts the
 visitor's access rules into every target's `where` and conditions, so that the

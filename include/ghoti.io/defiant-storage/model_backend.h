@@ -722,7 +722,8 @@ GDEFSTOR_API GDEFSTOR_Result gdefstor_model_scan(const GDEFSTOR_ModelPlan * plan
  * @brief The reference engine of a nested query: answer @p plan over the
  * entities @p scan visits, which is called once for each type the plan names.
  *
- * This is the meaning every backend's `nested_query` must equal.
+ * This is the meaning every backend's `nested_query` must equal. All the
+ * calls of @p scan for one query must see the same committed state.
  */
 GDEFSTOR_API GDEFSTOR_Result gdefstor_model_nested_scan(
     const GDEFSTOR_ModelNestedPlan * plan, GDEFSTOR_ModelScanFn scan,

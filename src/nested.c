@@ -580,7 +580,9 @@ static GDEFSTOR_Result check_move(Port * p, size_t i) {
     int near = 0;
     int far = 0;
     if (n->link_type == NULL) {
-      return n->link_where == NULL && n->link_type_len == 0
+      return n->link_where == NULL && n->link_type_len == 0 &&
+                     n->near_field == NULL && n->near_field_len == 0 &&
+                     n->far_field == NULL && n->far_field_len == 0
                  ? GDEFSTOR_OK
                  : GDEFSTOR_ERR_INVALID;
     }
@@ -821,6 +823,7 @@ static int list_done(const GDEFSTOR_NestedQuery * q, const Level * l) {
 
 /* Depth first, numbered from 1 to min(total, cap), within the budget. */
 static int rows_ok(const Port * p, const GDEFSTOR_ModelNestedHits * h) {
+  uint64_t want;
   const GDEFSTOR_NestedQuery * q = p->q;
   Level open[GDEFSTOR_NESTED_MAX_DEPTH];
   size_t depth = 0; /* the lists open */
@@ -904,12 +907,15 @@ static int rows_ok(const Port * p, const GDEFSTOR_ModelNestedHits * h) {
       return 0;
     }
   }
-  if ((q->limit != 0 && base > q->limit) ||
-      (q->skip_total ? h->total != 0
-                     : base != 0 && h->total < q->offset + base)) {
-    return 0;
+  if (q->skip_total) {
+    return h->total == 0 && (q->limit == 0 || base <= q->limit);
   }
-  return 1;
+  /* The page is every match after the offset, up to the limit. */
+  want = h->total > q->offset ? h->total - q->offset : 0;
+  if (q->limit != 0 && want > q->limit) {
+    want = q->limit;
+  }
+  return base == want;
 }
 
 /* ---- the entry point ------------------------------------------------------ */
@@ -958,6 +964,12 @@ GDEFSTOR_Result gdefstor_nested_query(GDEFSTOR_Store * store,
     plan.type_count = p.ntypes;
     rc = store->model.nested_query(store->model.nested_ctx, tenant, tenant_len,
         &plan, &r->hits);
+    if (r->hits.rows != NULL && r->hits.column_count != query->column_count) {
+      /* The rows hold one value per column of the query, whatever the backend
+       * says: the release below must go by that. */
+      r->hits.column_count = query->column_count;
+      rc = GDEFSTOR_ERR_INTERNAL;
+    }
     if (rc == GDEFSTOR_OK && !rows_ok(&p, &r->hits)) {
       rc = GDEFSTOR_ERR_INTERNAL;
     }

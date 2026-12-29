@@ -1474,6 +1474,126 @@ TEST_F(ModelBackendStamp, AnEmptyRecordStampIsCorrupt) {
 
 #include "nested.inc"
 
+/* ---- a backend whose nested rows are wrong ------------------------------- */
+
+namespace nested {
+namespace {
+
+enum Damage {
+  kSwapRows,
+  kSkipItem,
+  kDropLastItem,
+  kShortPage,
+  kOverCap,
+  kOverBudget,
+  kFewerColumns,
+  kMoreColumns,
+  kTotalUnasked,
+};
+
+int g_damage;
+decltype(GDEFSTOR_ModelBackend::nested_query) g_answer;
+
+/* Ask for something else than was asked, or spoil the rows afterwards. */
+GDEFSTOR_Result Damaged(void * ctx, const char * tenant, size_t tenant_len,
+    const GDEFSTOR_ModelNestedPlan * plan, GDEFSTOR_ModelNestedHits * out) {
+  GDEFSTOR_NestedQuery q = *plan->query;
+  std::vector<GDEFSTOR_NestedNode> nodes(q.nodes, q.nodes + q.node_count);
+  q.nodes = nodes.data();
+  switch (g_damage) {
+  case kDropLastItem:
+    nodes[2].cap = 1;
+    break;
+  case kShortPage:
+    q.limit = 1;
+    break;
+  case kOverCap:
+    nodes[2].cap = 0;
+    break;
+  case kOverBudget:
+    q.row_budget = 0;
+    break;
+  case kTotalUnasked:
+    q.skip_total = 0;
+    break;
+  default:
+    break;
+  }
+  GDEFSTOR_ModelNestedPlan other = *plan;
+  other.query = &q;
+  GDEFSTOR_Result rc = g_answer(ctx, tenant, tenant_len, &other, out);
+  if (rc != GDEFSTOR_OK) {
+    return rc;
+  }
+  if (g_damage == kSwapRows) {
+    std::swap(out->rows[1], out->rows[2]);
+  } else if (g_damage == kSkipItem) {
+    out->rows[2].item[0] += 1;
+  } else if (g_damage == kFewerColumns) {
+    out->column_count = 1;
+  } else if (g_damage == kMoreColumns) {
+    out->column_count = 99;
+  }
+  return rc;
+}
+
+class ModelNestedDamaged : public ModelNested {
+ protected:
+  void SetUp() override {
+    ::ModelBackendHook = [](GDEFSTOR_ModelBackend * mb) {
+      g_answer = mb->nested_query;
+      mb->nested_query = Damaged;
+    };
+    ModelNested::SetUp();
+    ::ModelBackendHook = nullptr;
+  }
+};
+
+TEST_F(ModelNestedDamaged, RowsThatDoNotAnswerTheQueryAreNoResult) {
+  Blog();
+  auto run = [&](int damage) {
+    g_damage = damage;
+    Tree t;
+    BlogTree(t);
+    if (damage == kShortPage) {
+      t.limit = 2;
+    } else if (damage == kOverCap) {
+      t.nodes[2].cap = 1;
+    } else if (damage == kOverBudget) {
+      t.budget = 3;
+    } else if (damage == kTotalUnasked) {
+      t.skip = true;
+    }
+    return Fetch(store, t).rc;
+  };
+  /* The wrapper alone damages nothing. */
+  EXPECT_EQ(GDEFSTOR_OK, run(-1));
+  for (int damage = kSwapRows; damage <= kTotalUnasked; damage++) {
+    EXPECT_EQ(GDEFSTOR_ERR_INTERNAL, run(damage)) << damage;
+  }
+}
+
+class ModelNestedUnserved : public ModelNested {
+ protected:
+  void SetUp() override {
+    ::ModelBackendHook = [](GDEFSTOR_ModelBackend * mb) {
+      mb->nested_query = nullptr;
+    };
+    ModelNested::SetUp();
+    ::ModelBackendHook = nullptr;
+  }
+};
+
+TEST_F(ModelNestedUnserved, ABackendWithoutItIsUnsupported) {
+  Tree t;
+  t.Base(kPost);
+  t.Col(t.Ent(0));
+  EXPECT_EQ(GDEFSTOR_ERR_UNSUPPORTED, Fetch(store, t).rc);
+}
+
+} /* namespace */
+} /* namespace nested */
+
 } /* namespace model_conformance */
 
 /* A backend without records, counters and the outbox (their members NULL):

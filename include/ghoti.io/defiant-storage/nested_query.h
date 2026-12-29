@@ -175,9 +175,9 @@
  * (0, 0): depth first, a parent before its children, sibling lists by node
  * index.
  *
- * `row_budget` (0 is none) counts every row returned, base rows and items. A
- * backend enforces it while it reads; over it the call returns
- * ::GDEFSTOR_ERR_BUDGET and no result.
+ * `row_budget` (0 is none) bounds the rows returned, base rows and items
+ * together: over it the call returns ::GDEFSTOR_ERR_BUDGET and no result. It
+ * does not bound the records a backend reads or sorts to find those rows.
  *
  * ## Columns
  *

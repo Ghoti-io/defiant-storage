@@ -1087,6 +1087,120 @@ TEST_F(ModelNested, EveryStructIsAcceptedAtOnlyItsOwnSize) {
   gdefstor_nested_result_free(r);
 }
 
+TEST_F(ModelNested, WhoWroteTheNewestRevisionIsAColumnAndASortKey) {
+  Blog();
+  GDEFSTOR_Tree * t2 = Build(Post("two", 3, "u2", {"b"}));
+  ASSERT_EQ(GDEFSTOR_OK, Save("p2", 1, t2, nullptr, "u2"));
+  gdefstor_tree_free(t2);
+  /* Read by the column alone, then by the sort key alone. */
+  Tree column;
+  column.Base(kPost);
+  column.Col(column.Meta(0, GDEFSTOR_META_REVISION_WHO));
+  EXPECT_EQ((Rows{"1: 0=u1", "2: 0=u2", "3: 0=u1"}),
+      Fetch(store, column).rows);
+  Tree sorted;
+  sorted.Base(kPost);
+  sorted.Col(sorted.Ent(0));
+  sorted.Sort(0, {{sorted.Meta(0, GDEFSTOR_META_REVISION_WHO), true},
+                     {sorted.F(0, "title"), false}});
+  EXPECT_EQ((Rows{"1: 0=p2", "2: 0=p1", "3: 0=p3"}),
+      Fetch(store, sorted).rows);
+}
+
+TEST_F(ModelNested, APersonalFieldIsMatchedByItsBlindValueAndComesBackSealed) {
+  const char * const kPerson = "nq.person";
+  const char * const kDoc = "nq.doc";
+  ASSERT_EQ(GDEFSTOR_OK, Declare(kPerson,
+      {F("name", GDEFSTOR_FIELD_TEXT, GDEFSTOR_FIELD_PERSONAL)}));
+  ASSERT_EQ(GDEFSTOR_OK, Declare(kDoc,
+      {F("title", GDEFSTOR_FIELD_TEXT), F("by", GDEFSTOR_FIELD_REFERENCE),
+          F("crew", GDEFSTOR_FIELD_REFERENCE, M)}));
+  auto person = [](const std::string & sealed, const char * plain,
+                    const char * subject) {
+    Node p;
+    p.Set("name",
+        Personal(GDEFSTOR_FIELD_TEXT, sealed.c_str(), subject));
+    p.Mac("name", MacOf(plain));
+    return p;
+  };
+  Make(kPerson, "s1", person("sealed:1", "ann", "s1"));
+  Make(kPerson, "s2", person("sealed:2", "bob", "s2"));
+  auto doc = [&](const char * id, const char * title, const char * by,
+                 std::vector<const char *> crew) {
+    Node d;
+    d.Set("title", Text(title)).Set("by", Ref(by));
+    for (const char * c : crew) {
+      d.Add("crew", One(Ref(c)));
+    }
+    Make(kDoc, id, d);
+  };
+  doc("d1", "one", "s1", {"s2", "s1"});
+  doc("d2", "two", "s2", {"s2"});
+
+  Tree t;
+  t.Base(kDoc);
+  t.Follow(0, "by", {t.T(kPerson)});   /* 1 */
+  t.Items(0, "crew");                  /* 2 */
+  t.Follow(2, "", {t.T(kPerson)});     /* 3 */
+  t.Col(t.F(0, "title"));
+  t.Col(t.F(1, "name"));
+  auto blind = [&](size_t node, const char * plain) {
+    return t.q.Cmp(GDEFSTOR_QUERY_BLIND, t.F(node, "name"),
+        t.q.Mac(MacOf(plain)));
+  };
+  const Rows one = {"1: 0=one 1=sealed:1", "1 2.1/2:", "1 2.2/2:"};
+  /* Below node 0, through a reference and through a list. */
+  t.nodes[0].require = blind(1, "ann");
+  EXPECT_EQ(one, Fetch(store, t).rows);
+  t.nodes[0].require = blind(3, "ann");
+  EXPECT_EQ(one, Fetch(store, t).rows);
+  t.nodes[0].require = blind(3, "bob");
+  EXPECT_EQ(2, Fetch(store, t).total);
+  t.nodes[0].require = blind(3, "cy");
+  EXPECT_EQ(Rows{}, Fetch(store, t).rows);
+
+  /* The column is the ciphertext with its subject. */
+  t.nodes[0].require = blind(1, "ann");
+  GDEFSTOR_NestedQuery q;
+  std::memset(&q, 0, sizeof q);
+  q.size = sizeof q;
+  q.nodes = t.nodes.data();
+  q.node_count = t.nodes.size();
+  q.columns = t.cols.data();
+  q.column_count = t.cols.size();
+  GDEFSTOR_NestedResult * r = nullptr;
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_nested_query(store, kTenant, 2, &q, &r));
+  GDEFSTOR_NestedValue v;
+  std::memset(&v, 0, sizeof v);
+  v.size = sizeof v;
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_nested_result_value(r, 0, 1, &v));
+  EXPECT_EQ("s1", std::string(
+      reinterpret_cast<const char *>(v.value.subject), v.value.subject_len));
+  gdefstor_nested_result_free(r);
+
+  /* A renamed person's older blind row matches nothing. */
+  GDEFSTOR_Tree * now = Build(person("sealed:3", "cy", "s2"));
+  ASSERT_EQ(GDEFSTOR_OK, Save("s2", 1, now));
+  gdefstor_tree_free(now);
+  t.nodes[0].require = blind(3, "bob");
+  EXPECT_EQ(Rows{}, Fetch(store, t).rows);
+  t.nodes[0].require = blind(3, "cy");
+  EXPECT_EQ(2, Fetch(store, t).total);
+
+  /* What is never done with a personal field, and BLIND on any other. */
+  t.nodes[0].require = t.Eq(t.F(1, "name"), "ann");
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, Fetch(store, t).rc);
+  t.nodes[0].require = t.q.Cmp(GDEFSTOR_QUERY_BLIND, t.F(0, "title"),
+      t.q.Mac(MacOf("one")));
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, Fetch(store, t).rc);
+  t.nodes[0].require = t.q.Cmp(GDEFSTOR_QUERY_BLIND, t.F(1, "name"),
+      t.q.Mac("short"));
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, Fetch(store, t).rc);
+  t.nodes[0].require = nullptr;
+  t.Sort(0, {{t.F(1, "name"), false}});
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, Fetch(store, t).rc);
+}
+
 #include "nested_sweep.inc"
 
 } /* namespace nested */
