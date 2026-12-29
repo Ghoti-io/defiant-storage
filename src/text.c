@@ -129,7 +129,7 @@ GDEFSTOR_Result gdefstor_text_fold(const GDEFSTOR_Allocator * alloc,
   return GDEFSTOR_OK;
 }
 
-int gdefstor_model_text_holds(int op, const uint8_t * hay, size_t hay_len,
+int gdefstor_text_holds(int op, const uint8_t * hay, size_t hay_len,
     const uint8_t * needle, size_t needle_len) {
   size_t last;
   size_t i;

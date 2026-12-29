@@ -2080,6 +2080,21 @@ static std::string Folded(const std::string & in,
   return r;
 }
 
+TEST(TextFold, TheOneSubstringRule) {
+  auto holds = [](int op, const char * hay, const char * needle) {
+    return gdefstor_text_holds(op, reinterpret_cast<const uint8_t *>(hay),
+        std::strlen(hay), reinterpret_cast<const uint8_t *>(needle),
+        std::strlen(needle)) != 0;
+  };
+  EXPECT_TRUE(holds(GDEFSTOR_QUERY_CONTAINS, "abc", "bc"));
+  EXPECT_FALSE(holds(GDEFSTOR_QUERY_STARTS_WITH, "abc", "bc"));
+  EXPECT_TRUE(holds(GDEFSTOR_QUERY_STARTS_WITH, "abc", "ab"));
+  EXPECT_FALSE(holds(GDEFSTOR_QUERY_CONTAINS, "ab", "abc"));
+  EXPECT_TRUE(holds(GDEFSTOR_QUERY_CONTAINS, "", ""));
+  EXPECT_TRUE(gdefstor_text_holds(
+      GDEFSTOR_QUERY_STARTS_WITH, nullptr, 0, nullptr, 0) != 0);
+}
+
 TEST(TextFold, CaseAndNormalForm) {
   EXPECT_EQ("", Folded(""));
   EXPECT_EQ("strasse", Folded("STRA\xC3\x9F" "E"));

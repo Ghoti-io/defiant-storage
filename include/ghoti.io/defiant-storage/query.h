@@ -313,6 +313,23 @@ GDEFSTOR_API GDEFSTOR_Result gdefstor_text_fold(
     const GDEFSTOR_Allocator * alloc, const uint8_t * text, size_t len,
     uint8_t ** out, size_t * out_len);
 
+/**
+ * @brief Whether @p needle stands in @p hay as a text predicate asks.
+ *
+ * Both are texts already folded by gdefstor_text_fold(); they are compared by
+ * bytes. The empty needle stands in every text.
+ *
+ * @param op ::GDEFSTOR_QUERY_STARTS_WITH for a needle at the start of @p hay;
+ *   any other value for one anywhere in it.
+ * @param hay The folded text searched, or NULL with @p hay_len 0.
+ * @param hay_len Its length in bytes.
+ * @param needle The folded text looked for, or NULL with @p needle_len 0.
+ * @param needle_len Its length in bytes.
+ * @return Nonzero when it does.
+ */
+GDEFSTOR_API int gdefstor_text_holds(int op, const uint8_t * hay,
+    size_t hay_len, const uint8_t * needle, size_t needle_len);
+
 /** A query. Begins with @ref size. */
 typedef struct GDEFSTOR_Query {
   size_t size;                            ///< `sizeof(GDEFSTOR_Query)`.

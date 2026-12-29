@@ -808,29 +808,29 @@ static GDEFSTOR_Result eval(Engine * e, const GDEFSTOR_QueryNode * n,
     int * out);
 
 /* Whether some value of @p l holds (or begins with) some value of @p r, both
- * folded. */
+ * folded; each needle once. */
 static GDEFSTOR_Result text_pair(Engine * e, int op, const Set * l,
     const Set * r, int * out) {
   size_t a;
   size_t b;
   GDEFSTOR_Result rc = GDEFSTOR_OK;
   *out = 0;
-  for (a = 0; rc == GDEFSTOR_OK && a < l->n && !*out; a++) {
-    uint8_t * hay = NULL;
-    size_t hay_len = 0;
-    rc = gdefstor_text_fold(e->alloc, l->v[a]->bytes, l->v[a]->len, &hay,
-        &hay_len);
-    for (b = 0; rc == GDEFSTOR_OK && b < r->n && !*out; b++) {
-      uint8_t * needle = NULL;
-      size_t needle_len = 0;
-      rc = gdefstor_text_fold(e->alloc, r->v[b]->bytes, r->v[b]->len, &needle,
-          &needle_len);
+  for (b = 0; rc == GDEFSTOR_OK && b < r->n && !*out; b++) {
+    uint8_t * needle = NULL;
+    size_t needle_len = 0;
+    rc = gdefstor_text_fold(e->alloc, r->v[b]->bytes, r->v[b]->len, &needle,
+        &needle_len);
+    for (a = 0; rc == GDEFSTOR_OK && a < l->n && !*out; a++) {
+      uint8_t * hay = NULL;
+      size_t hay_len = 0;
+      rc = gdefstor_text_fold(e->alloc, l->v[a]->bytes, l->v[a]->len, &hay,
+          &hay_len);
       if (rc == GDEFSTOR_OK) {
-        *out = gdefstor_model_text_holds(op, hay, hay_len, needle, needle_len);
+        *out = gdefstor_text_holds(op, hay, hay_len, needle, needle_len);
       }
-      gcu_allocator_free(e->alloc, needle);
+      gcu_allocator_free(e->alloc, hay);
     }
-    gcu_allocator_free(e->alloc, hay);
+    gcu_allocator_free(e->alloc, needle);
   }
   return rc;
 }
