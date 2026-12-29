@@ -501,4 +501,82 @@ plant snapshot-unheld-draft-accepted src/model_snapshot.c testModel \
   '  if (rc == GDEFSTOR_OK && n > 0) {' \
   '  if (rc == GDEFSTOR_OK && n > 0 && 0) {'
 
+# The nested query's reference engine: a deleted link row still links.
+plant nested-deleted-link-row src/model_nested.c testModel \
+  'ModelNested.ALinkRowCountsWhileItIsSavedAndNotDeleted' \
+  '    int holds = s->revision > 0 && !s->deleted;' \
+  '    int holds = s->revision > 0;'
+
+# A reference to a record that is not present is followed.
+plant nested-hidden-reference-followed src/model_nested.c testModel \
+  'ModelNested.AHiddenTargetIsOmittedAndNotCounted' \
+  '      if (holds) {
+        to = rec;
+      }' \
+  '      if (holds || rec != NONE) {
+        to = rec;
+      }'
+
+# A list item whose required record is missing is kept.
+plant nested-hidden-item-kept src/model_nested.c testModel \
+  'ModelNested.AHiddenTargetIsOmittedAndNotCounted' \
+  '    if (rc == GDEFSTOR_OK && holds) {
+      rc = insts_add(x, out, node, in.rec, in.item);' \
+  '    if (rc == GDEFSTOR_OK) {
+      rc = insts_add(x, out, node, in.rec, in.item);'
+
+# A list's trim reaches into the filter.
+plant nested-trim-filters src/model_nested.c testModel \
+  'ModelNested.ATrimKeepsTheMatchingItemsAndTheirParent' \
+  '    rc = children(x, &above.v[i], node, out);' \
+  '    rc = x->q->nodes[node].trim != NULL
+             ? list_of_row(x, &above.v[i], node, out)
+             : children(x, &above.v[i], node, out);'
+
+# A list's total counted after its cap.
+plant nested-total-after-cap src/model_nested.c testModel \
+  'ModelNested.ACapKeepsTheFirstItemsAndCountsThemAll' \
+  '      under.list_total = members.n;' \
+  '      under.list_total = keep;'
+
+# A list a field condition hides is still read and filtered on.
+plant nested-hidden-list-filtered src/model_nested.c testModel \
+  'ModelNested.AFieldWhoseConditionIsFalseHasNoValueAnywhere' \
+  '  if (rc != GDEFSTOR_OK || (hidden != NULL && hidden[fi])) {
+    return rc;
+  }' \
+  '  if (rc != GDEFSTOR_OK) {
+    return rc;
+  }'
+
+# No instance at all adds the empty text, as an instance with no value does.
+plant nested-empty-for-no-instance src/model_nested.c testModel \
+  'ModelNested.APathWithNoValueComparesAsNothingOrTheEmptyText' \
+  '  if (rc == GDEFSTOR_OK && none &&' \
+  '  if (rc == GDEFSTOR_OK && (none || at.n == 0) &&'
+
+# A sort key read past its field condition.
+plant nested-sort-ignores-condition src/model_nested.c testModel \
+  'ModelNested.AFieldWhoseConditionIsFalseHasNoValueAnywhere' \
+  '        rc = value_at(x, &at.v[0], key, &s.keys[i * count + k], NULL);' \
+  '        if (at.v[0].rec != NONE && key->kind == GDEFSTOR_QUERY_FIELD) {
+          const GDEFSTOR_Type * pt = rec_type(x, at.v[0].rec);
+          const SItem * pi = root_item(x->recs[at.v[0].rec].s);
+          size_t pf;
+          if (gdefstor_type_find(pt, key->field, key->field_len, &pf) ==
+                  GDEFSTOR_OK &&
+              pt->f[pf].column < pi->nvals &&
+              pi->vals[pt->f[pf].column].type != 0) {
+            s.keys[i * count + k] = &pi->vals[pt->f[pf].column];
+          }
+        } else {
+          rc = value_at(x, &at.v[0], key, &s.keys[i * count + k], NULL);
+        }'
+
+# The row budget is not checked while the rows are made.
+plant nested-budget-unchecked src/model_nested.c testModel \
+  'ModelNested.MoreRowsThanTheBudgetAreNoResult' \
+  '  if (x->q->row_budget != 0 && out->count >= x->q->row_budget) {' \
+  '  if (0) {'
+
 plant_finish

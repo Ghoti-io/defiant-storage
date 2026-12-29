@@ -76,6 +76,7 @@
 #include <ghoti.io/defiant-storage/macros.h>
 #include <ghoti.io/defiant-storage/core.h>
 #include <ghoti.io/defiant-storage/model.h>
+#include <ghoti.io/defiant-storage/nested_query.h>
 #include <ghoti.io/defiant-storage/query.h>
 #include <ghoti.io/defiant-storage/value.h>
 #include <stddef.h>
@@ -329,6 +330,45 @@ typedef struct GDEFSTOR_ModelHits {
   char ** public_ids;      ///< Their public ids, each allocated.
   size_t * public_id_lens; ///< Their lengths.
 } GDEFSTOR_ModelHits;
+
+/** What a backend's `nested_query` is handed: a query the port has checked
+ * (nested_query.h). */
+typedef struct GDEFSTOR_ModelNestedPlan {
+  const GDEFSTOR_Allocator * alloc; ///< Allocate the hits with this.
+  const GDEFSTOR_NestedQuery * query; ///< Checked: shape, limits, types, paths.
+  /** The declaration of every type the query reads (targets, link types and
+   * EXISTS types), each once. */
+  const GDEFSTOR_Type * const * types;
+  size_t type_count; ///< How many.
+} GDEFSTOR_ModelNestedPlan;
+
+/** One column value of a row a `nested_query` writes. */
+typedef struct GDEFSTOR_ModelNestedValue {
+  GDEFSTOR_Value value; ///< Type 0 when absent. Bytes and subject allocated.
+  char * language;      ///< Allocated, or NULL with length 0.
+  size_t language_len;  ///< Its length.
+} GDEFSTOR_ModelNestedValue;
+
+/** One row, as GDEFSTOR_NestedRow describes it. */
+typedef struct GDEFSTOR_ModelNestedRow {
+  size_t node;         ///< The list node; 0 for a base row.
+  uint64_t position;   ///< The base position within the page, from 1.
+  size_t pair_count;   ///< The pairs used.
+  size_t list_node[GDEFSTOR_NESTED_MAX_DEPTH]; ///< Unused ones are 0.
+  uint64_t item[GDEFSTOR_NESTED_MAX_DEPTH];    ///< Unused ones are 0.
+  uint64_t list_total; ///< 0 on base rows.
+  /** One per column of the query (GDEFSTOR_ModelNestedHits::column_count). */
+  GDEFSTOR_ModelNestedValue * values;
+} GDEFSTOR_ModelNestedRow;
+
+/** What a backend's `nested_query` writes back, everything from
+ * GDEFSTOR_ModelNestedPlan::alloc. */
+typedef struct GDEFSTOR_ModelNestedHits {
+  uint64_t total;       ///< Base matches; 0 when the query skips the total.
+  size_t column_count;  ///< The query's.
+  size_t count;         ///< Rows, in order.
+  GDEFSTOR_ModelNestedRow * rows; ///< The rows.
+} GDEFSTOR_ModelNestedHits;
 
 /** gdefstor_model_scan(): visit every current entity of @p type (entity, then its
  * current items of every language, and, when the visitor's `blind` is set,
@@ -654,6 +694,17 @@ typedef struct GDEFSTOR_ModelBackend {
    * @ref blind_ctx, and only on a backend that serves the blind index. */
   GDEFSTOR_Result (*blind_put)(void * blind_ctx, void * txn,
       const GDEFSTOR_Type * type, uint64_t row, const GDEFSTOR_ModelBlind * b);
+  /* ---- nested queries (nested_query.h): optional ------------------------- */
+  /** The context @ref nested_query is called with, kept apart from @ref ctx
+   * for the reason @ref index_ctx is. */
+  void * nested_ctx;
+  /** Answer a checked nested query over the last commit, exactly as
+   * gdefstor_model_nested_scan() would, stopping with ::GDEFSTOR_ERR_BUDGET
+   * at the first row past the budget. May be NULL: the port then answers
+   * ::GDEFSTOR_ERR_UNSUPPORTED. */
+  GDEFSTOR_Result (*nested_query)(void * nested_ctx, const char * tenant,
+      size_t tenant_len, const GDEFSTOR_ModelNestedPlan * plan,
+      GDEFSTOR_ModelNestedHits * out);
 } GDEFSTOR_ModelBackend;
 
 /**
@@ -666,6 +717,21 @@ typedef struct GDEFSTOR_ModelBackend {
  */
 GDEFSTOR_API GDEFSTOR_Result gdefstor_model_scan(const GDEFSTOR_ModelPlan * plan,
     GDEFSTOR_ModelScanFn scan, void * scan_ctx, GDEFSTOR_ModelHits * out);
+
+/**
+ * @brief The reference engine of a nested query: answer @p plan over the
+ * entities @p scan visits, which is called once for each type the plan names.
+ *
+ * This is the meaning every backend's `nested_query` must equal.
+ */
+GDEFSTOR_API GDEFSTOR_Result gdefstor_model_nested_scan(
+    const GDEFSTOR_ModelNestedPlan * plan, GDEFSTOR_ModelScanFn scan,
+    void * scan_ctx, GDEFSTOR_ModelNestedHits * out);
+
+/** @brief Release what a `nested_query` wrote, with
+ * GDEFSTOR_ModelNestedPlan::alloc. */
+GDEFSTOR_API void gdefstor_model_nested_hits_release(
+    const GDEFSTOR_Allocator * alloc, GDEFSTOR_ModelNestedHits * hits);
 
 /** @brief Release what a `query` wrote, with GDEFSTOR_ModelPlan::alloc. */
 GDEFSTOR_API void gdefstor_model_hits_release(const GDEFSTOR_Allocator * alloc,

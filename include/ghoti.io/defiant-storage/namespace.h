@@ -266,6 +266,14 @@
 #define gdefstor_model_outbox_delivered GHOTIIO_DEFSTOR(gdefstor_model_outbox_delivered)
 #define gdefstor_model_outbox_failed GHOTIIO_DEFSTOR(gdefstor_model_outbox_failed)
 #define gdefstor_model_outbox_parked GHOTIIO_DEFSTOR(gdefstor_model_outbox_parked)
+#define gdefstor_nested_query GHOTIIO_DEFSTOR(gdefstor_nested_query)
+#define gdefstor_nested_result_rows GHOTIIO_DEFSTOR(gdefstor_nested_result_rows)
+#define gdefstor_nested_result_total GHOTIIO_DEFSTOR(gdefstor_nested_result_total)
+#define gdefstor_nested_result_row GHOTIIO_DEFSTOR(gdefstor_nested_result_row)
+#define gdefstor_nested_result_value GHOTIIO_DEFSTOR(gdefstor_nested_result_value)
+#define gdefstor_nested_result_free GHOTIIO_DEFSTOR(gdefstor_nested_result_free)
+#define gdefstor_model_nested_scan GHOTIIO_DEFSTOR(gdefstor_model_nested_scan)
+#define gdefstor_model_nested_hits_release GHOTIIO_DEFSTOR(gdefstor_model_nested_hits_release)
 
 /// @endcond
 

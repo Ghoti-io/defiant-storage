@@ -35,6 +35,14 @@
 #include "size_probe.inc"
 
 #define GDEFSTOR_SIZE_STRUCTS(X) \
+  X(GDEFSTOR_NestedQuery, "tests/conformance/nested.inc") \
+  X(GDEFSTOR_NestedNode, "tests/conformance/nested.inc") \
+  X(GDEFSTOR_NestedTarget, "tests/conformance/nested.inc") \
+  X(GDEFSTOR_NestedCondition, "tests/conformance/nested.inc") \
+  X(GDEFSTOR_NestedSort, "tests/conformance/nested.inc") \
+  X(GDEFSTOR_NestedColumn, "tests/conformance/nested.inc") \
+  X(GDEFSTOR_NestedRow, "tests/conformance/nested.inc") \
+  X(GDEFSTOR_NestedValue, "tests/conformance/nested.inc") \
   X(GDEFSTOR_KeyStoreBackend, "tests/conformance/test_model.cpp") \
   X(GDEFSTOR_KeyCipher, "tests/conformance/keystore.inc") \
   X(GDEFSTOR_FieldSpec, "tests/conformance/sizes.inc") \

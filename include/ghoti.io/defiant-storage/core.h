@@ -41,7 +41,8 @@ extern "C" {
 /**
  * @brief Result of a storage call.
  *
- * `GDEFSTOR_ERR_BUSY` and `GDEFSTOR_ERR_CONFLICT` are the codes past the
+ * `GDEFSTOR_ERR_BUSY`, `GDEFSTOR_ERR_CONFLICT` and `GDEFSTOR_ERR_BUDGET` are
+ * the codes past the
  * suite's common list: the writer queue parks a fiber, and a caller that is
  * not a fiber must not block its thread; and a write built on a revision that
  * is no longer the newest is refused whole (model.h), which a caller must tell
@@ -59,6 +60,7 @@ typedef enum GDEFSTOR_Result {
   GDEFSTOR_ERR_INTERNAL,    ///< A library invariant failed.
   GDEFSTOR_ERR_BUSY,        ///< The tenant's writer is busy and this is not a fiber.
   GDEFSTOR_ERR_CONFLICT,    ///< A write named a base revision that is no longer the newest.
+  GDEFSTOR_ERR_BUDGET,      ///< A nested query would return more rows than its budget.
   GDEFSTOR_RESULT_COUNT     ///< Not a result. Closes the string table.
 } GDEFSTOR_Result;
 

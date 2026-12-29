@@ -31,7 +31,8 @@ ROOT="${1:?usage: check-seams.sh <root>}"
 owners_of() {
   case "$1" in
     internal.h) printf '%s\n' 'snapshot.c store.c util.c core.c' ;;
-    model_internal.h) printf '%s\n' 'blind.c keystore.c model.c model_query.c model_snapshot.c query.c system.c tree.c type.c value.c' ;;
+    model_internal.h) printf '%s\n' 'blind.c keystore.c model.c model_engine.h model_nested.c model_query.c model_snapshot.c nested.c query.c system.c tree.c type.c value.c' ;;
+    model_engine.h) printf '%s\n' 'model_nested.c model_query.c nested.c' ;;
     *) printf '\n' ;;
   esac
 }

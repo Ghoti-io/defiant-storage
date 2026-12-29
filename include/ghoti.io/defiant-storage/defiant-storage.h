@@ -32,6 +32,7 @@
 #include <ghoti.io/defiant-storage/core.h>
 #include <ghoti.io/defiant-storage/store.h>
 #include <ghoti.io/defiant-storage/query.h>
+#include <ghoti.io/defiant-storage/nested_query.h>
 #include <ghoti.io/defiant-storage/snapshot.h>
 #include <ghoti.io/defiant-storage/value.h>
 #include <ghoti.io/defiant-storage/model.h>

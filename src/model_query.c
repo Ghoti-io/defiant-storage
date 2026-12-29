@@ -26,7 +26,7 @@
  * must equal (gdefstor_model_scan()).
  */
 
-#include "model_internal.h"
+#include "model_engine.h"
 
 #include <ghoti.io/cutil/allocator.h>
 #include <string.h>
@@ -36,23 +36,9 @@
 /* The type an operand has: a GDEFSTOR_FieldType, and a decimal's scale. A
  * constant list with no values has type 0 and matches any type. A decimal
  * constant has scale -1: it takes the other side's. */
-typedef struct Class {
-  int type;
-  int scale;
-} Class;
 
-typedef struct Check {
-  GDEFSTOR_Store * store;
-  const char * tenant;
-  size_t tenant_len;
-  const GDEFSTOR_Type * outer;
-  const GDEFSTOR_Type ** exists; /* one per EXISTS, depth first */
-  size_t nexists;
-  size_t cap;
-  size_t nodes;
-} Check;
 
-static void check_release(Check * c) {
+void check_release(Check * c) {
   size_t i;
   for (i = 0; i < c->nexists; i++) {
     gdefstor_type_free((GDEFSTOR_Type *)c->exists[i]);
@@ -169,13 +155,14 @@ static GDEFSTOR_Result operand_class(const GDEFSTOR_QueryOperand * o,
 /* An operand of a comparison: its type, with the flags of "Over entities"
  * (query.h). EMPTY_IF_NONE reads a text or reference field with no value as
  * the single empty text; AS_TEXT makes a reference operand a text one. */
-static GDEFSTOR_Result check_operand(const Check * c,
+GDEFSTOR_Result check_operand(const Check * c,
     const GDEFSTOR_QueryOperand * o, const GDEFSTOR_Type * here,
     int in_exists, Class * out) {
   int outer = (o->flags & GDEFSTOR_QUERY_OUTER) != 0;
   const GDEFSTOR_Type * t = outer ? c->outer : here;
   GDEFSTOR_Result rc;
-  if ((o->flags & ~(GDEFSTOR_QUERY_OUTER | GDEFSTOR_QUERY_EMPTY_IF_NONE |
+  if (o->node != 0 ||
+      (o->flags & ~(GDEFSTOR_QUERY_OUTER | GDEFSTOR_QUERY_EMPTY_IF_NONE |
            GDEFSTOR_QUERY_AS_TEXT | GDEFSTOR_QUERY_SOURCE)) != 0 ||
       (outer && !in_exists) ||
       ((o->flags & GDEFSTOR_QUERY_SOURCE) != 0 &&
@@ -202,13 +189,13 @@ static GDEFSTOR_Result check_operand(const Check * c,
   return GDEFSTOR_OK;
 }
 
-static int ordered_type(int type) {
+int ordered_type(int type) {
   return type == 0 || type == GDEFSTOR_FIELD_INTEGER ||
          type == GDEFSTOR_FIELD_DECIMAL || type == GDEFSTOR_FIELD_FLOAT ||
          type == GDEFSTOR_FIELD_DATE || type == GDEFSTOR_FIELD_DATETIME;
 }
 
-static int same_class(const Class * a, const Class * b) {
+int same_class(const Class * a, const Class * b) {
   if (a->type == 0 || b->type == 0) {
     return 1;
   }
@@ -219,11 +206,11 @@ static int same_class(const Class * a, const Class * b) {
          a->scale == b->scale;
 }
 
-static int text_op(int op) {
+int text_op(int op) {
   return op == GDEFSTOR_QUERY_CONTAINS || op == GDEFSTOR_QUERY_STARTS_WITH;
 }
 
-static GDEFSTOR_Result check_node(Check * c, const GDEFSTOR_QueryNode * n,
+GDEFSTOR_Result check_node(Check * c, const GDEFSTOR_QueryNode * n,
     const GDEFSTOR_Type * here, size_t depth, int in_exists) {
   size_t i;
   GDEFSTOR_Result rc;
@@ -333,6 +320,7 @@ static GDEFSTOR_Result check_node(Check * c, const GDEFSTOR_QueryNode * n,
     const GDEFSTOR_MField * f;
     size_t fi;
     if (n->child_count != 0 || l->kind != GDEFSTOR_QUERY_FIELD ||
+        l->node != 0 || r->node != 0 ||
         (l->flags & ~GDEFSTOR_QUERY_SOURCE) != 0 || r->kind != GDEFSTOR_QUERY_CONST || r->flags != 0 ||
         r->text_count != 1 || r->texts == NULL || r->texts[0].bytes == NULL ||
         r->texts[0].len != GDEFSTOR_BLIND_MAC_BYTES || l->field == NULL ||
@@ -356,8 +344,9 @@ static GDEFSTOR_Result check_node(Check * c, const GDEFSTOR_QueryNode * n,
 static GDEFSTOR_Result check_sort(const Check * c, const GDEFSTOR_QuerySort * s) {
   const GDEFSTOR_QueryOperand * o = &s->key;
   Class k;
-  if ((o->flags & ~(GDEFSTOR_QUERY_EMPTY_IF_NONE | GDEFSTOR_QUERY_FIRST)) !=
-      0) {
+  if (o->node != 0 ||
+      (o->flags & ~(GDEFSTOR_QUERY_EMPTY_IF_NONE | GDEFSTOR_QUERY_FIRST)) !=
+          0) {
     return GDEFSTOR_ERR_INVALID;
   }
   if (o->kind == GDEFSTOR_QUERY_FIELD) {
@@ -526,114 +515,18 @@ void gdefstor_model_hits_release(const GDEFSTOR_Allocator * alloc,
 
 /* ---- the reference engine ------------------------------------------------ */
 
-/* One entity and its current items, owned. */
-typedef struct SItem {
-  uint32_t group;
-  uint64_t item;
-  uint64_t parent;
-  double order;
-  uint64_t from;
-  GDEFSTOR_Value * vals;
-  size_t nvals;
-  char lang[GDEFSTOR_MODEL_MAX_LANGUAGE_BYTES];
-  size_t lang_len;
-} SItem;
-
-/* One blind row of an entity: the version and field it indexes, its MAC. */
-typedef struct SBlind {
-  uint64_t item;
-  uint64_t from;
-  uint32_t field;
-  uint8_t mac[GDEFSTOR_BLIND_MAC_BYTES];
-  char lang[GDEFSTOR_MODEL_MAX_LANGUAGE_BYTES];
-  size_t lang_len;
-} SBlind;
-
-/* What a query reads of an entity: the items a fallback order shows, one row
- * an item, and the blind rows of the values shown. The values' bytes are the
- * snapshot's; a view owns its arrays only. */
-typedef struct View {
-  SItem * items;
-  size_t nitems;
-  SBlind * blinds;
-  size_t nblinds;
-} View;
-
-/* The views of a snapshot: the query's order, and (only when an operand asks)
- * the source alone. */
-enum { VIEW_ORDER = 0, VIEW_SOURCE = 1, VIEWS = 2 };
-
-typedef struct Snap {
-  uint64_t row;
-  char * pid;
-  size_t pid_len;
-  char * creator;
-  size_t creator_len;
-  int64_t created_ms;
-  uint64_t revision;
-  int published;
-  int deleted;
-  char source[GDEFSTOR_MODEL_MAX_LANGUAGE_BYTES]; /* the source language */
-  size_t source_len;
-  char * rwho;      /* the newest revision's who, when the query reads it */
-  size_t rwho_len;
-  uint64_t rwho_rev;
-  SItem * items;
-  size_t nitems;
-  size_t capitems;
-  SBlind * blinds; /* read only when the query has a blind node */
-  size_t nblinds;
-  size_t capblinds;
-  View view[VIEWS];
-} Snap;
-
-typedef struct Hit {
-  uint64_t row;
-  char * pid;
-  size_t pid_len;
-  GDEFSTOR_Value keys[GDEFSTOR_QUERY_MAX_SORTS]; /* owned copies */
-} Hit;
-
-typedef struct Inner {
-  Snap * v;
-  size_t n;
-  size_t cap;
-} Inner;
-
-typedef struct Engine {
-  const GDEFSTOR_ModelPlan * plan;
-  const GDEFSTOR_Allocator * alloc;
-  GDEFSTOR_ModelScanFn scan;
-  void * scan_ctx;
-  Inner * inner;      /* one per EXISTS */
-  size_t exists_at;   /* the EXISTS being evaluated, depth first */
-  const GDEFSTOR_QueryNode ** exists; /* the EXISTS nodes, depth first */
-  size_t nexists;
-  int wants_source; /* some operand reads the source */
-  const GDEFSTOR_Type * scanned; /* the type being scanned */
-  /* collecting */
-  Snap cur;
-  int have_cur;
-  Inner * into;       /* collecting an inner type: keep every entity */
-  /* the main pass */
-  Hit * hits;
-  size_t nhits;
-  size_t caphits;
-  uint64_t total;
-  GDEFSTOR_Result rc;
-} Engine;
-
 static void view_release(const GDEFSTOR_Allocator * alloc, View * v) {
   size_t i;
   for (i = 0; i < v->nitems; i++) {
     gcu_allocator_free(alloc, v->items[i].vals);
+    gcu_allocator_free(alloc, (void *)v->items[i].held);
   }
   gcu_allocator_free(alloc, v->items);
   gcu_allocator_free(alloc, v->blinds);
   memset(v, 0, sizeof *v);
 }
 
-static void snap_release(const GDEFSTOR_Allocator * alloc, Snap * s) {
+void snap_release(const GDEFSTOR_Allocator * alloc, Snap * s) {
   size_t i;
   size_t k;
   for (i = 0; i < VIEWS; i++) {
@@ -653,15 +546,8 @@ static void snap_release(const GDEFSTOR_Allocator * alloc, Snap * s) {
   memset(s, 0, sizeof *s);
 }
 
-/* A set of values: pointers into a snapshot or the query, or into `own`. */
-typedef struct Set {
-  const GDEFSTOR_Value ** v;
-  size_t n;
-  size_t cap;
-  GDEFSTOR_Value own;
-} Set;
 
-static GDEFSTOR_Result set_add(Engine * e, Set * s, const GDEFSTOR_Value * v) {
+GDEFSTOR_Result set_add(Engine * e, Set * s, const GDEFSTOR_Value * v) {
   if (s->n == s->cap) {
     size_t grown = s->cap == 0 ? 8 : s->cap * 2;
     const GDEFSTOR_Value ** next = (const GDEFSTOR_Value **)
@@ -677,13 +563,13 @@ static GDEFSTOR_Result set_add(Engine * e, Set * s, const GDEFSTOR_Value * v) {
   return GDEFSTOR_OK;
 }
 
-static void set_release(Engine * e, Set * s) {
+void set_release(Engine * e, Set * s) {
   gcu_allocator_free(e->alloc, (void *)s->v);
   memset(s, 0, sizeof *s);
 }
 
 /* The values an operand has on @p snap (or on @p outer for an OUTER one). */
-static GDEFSTOR_Result operand_set(Engine * e, const GDEFSTOR_QueryOperand * o,
+GDEFSTOR_Result operand_set(Engine * e, const GDEFSTOR_QueryOperand * o,
     const GDEFSTOR_Type * here, const Snap * snap, const Snap * outer,
     Set * out) {
   const Snap * s = snap;
@@ -788,7 +674,7 @@ static GDEFSTOR_Result operand_set(Engine * e, const GDEFSTOR_QueryOperand * o,
   }
 }
 
-static int relation(int op, int c) {
+int relation(int op, int c) {
   switch (op) {
   case GDEFSTOR_QUERY_LT:
     return c < 0;
@@ -803,13 +689,9 @@ static int relation(int op, int c) {
   }
 }
 
-static GDEFSTOR_Result eval(Engine * e, const GDEFSTOR_QueryNode * n,
-    const GDEFSTOR_Type * here, const Snap * snap, const Snap * outer,
-    int * out);
-
 /* Whether some value of @p l holds (or begins with) some value of @p r, both
  * folded; each needle once. */
-static GDEFSTOR_Result text_pair(Engine * e, int op, const Set * l,
+GDEFSTOR_Result text_pair(Engine * e, int op, const Set * l,
     const Set * r, int * out) {
   size_t a;
   size_t b;
@@ -838,7 +720,7 @@ static GDEFSTOR_Result text_pair(Engine * e, int op, const Set * l,
 /* Blind equality: some current item of the field's group has a value whose
  * version (the item and its valid_from) has a blind row of this field with
  * this MAC. A blind row of an older version of the item does not count. */
-static GDEFSTOR_Result eval_blind(const GDEFSTOR_QueryNode * n,
+GDEFSTOR_Result eval_blind(const GDEFSTOR_QueryNode * n,
     const GDEFSTOR_Type * here, const Snap * snap, int * out) {
   const uint8_t * mac = n->right.texts[0].bytes;
   const View * view = &snap->view[(n->left.flags & GDEFSTOR_QUERY_SOURCE) != 0
@@ -914,7 +796,7 @@ static size_t exists_below(const GDEFSTOR_QueryNode * n) {
   return c;
 }
 
-static GDEFSTOR_Result eval(Engine * e, const GDEFSTOR_QueryNode * n,
+GDEFSTOR_Result eval(Engine * e, const GDEFSTOR_QueryNode * n,
     const GDEFSTOR_Type * here, const Snap * snap, const Snap * outer,
     int * out) {
   size_t i;
@@ -1300,10 +1182,20 @@ static GDEFSTOR_Result view_build(Engine * e, const Snap * s,
     }
     o->nvals = ncols;
     v->nitems += 1;
+    if (e->keep_held && ncols > 0) {
+      o->held = (const SItem **)gdefstor_mem0(e->alloc,
+          ncols * sizeof *o->held);
+      if (o->held == NULL) {
+        return GDEFSTOR_ERR_OOM;
+      }
+    }
     for (c = 0; c < ncols; c++) {
       const SItem * from = localized ? it : holder(&r, it, c);
       if (c < from->nvals) {
         o->vals[c] = from->vals[c];
+      }
+      if (o->held != NULL) {
+        o->held[c] = from;
       }
     }
   }
@@ -1554,7 +1446,7 @@ static GDEFSTOR_Result on_revision(void * ctx, uint64_t row,
 
 /* Whether an operand, a node or a query reads META REVISION_WHO: only then
  * are revisions read. */
-static int reads_who(const GDEFSTOR_QueryNode * n) {
+int reads_who(const GDEFSTOR_QueryNode * n) {
   size_t i;
   if (n == NULL) {
     return 0;
@@ -1586,7 +1478,7 @@ static int query_reads_who(const GDEFSTOR_Query * q) {
 
 /* The EXISTS nodes of a tree in a depth-first walk, the order the plan's
  * types are in. */
-static size_t collect_exists(const GDEFSTOR_QueryNode * n,
+size_t collect_exists(const GDEFSTOR_QueryNode * n,
     const GDEFSTOR_QueryNode ** out, size_t cap, size_t at) {
   size_t i;
   if (n == NULL) {
@@ -1605,7 +1497,7 @@ static size_t collect_exists(const GDEFSTOR_QueryNode * n,
 }
 
 /* Whether a tree asks blind equality anywhere: only then are blind rows read. */
-static int has_blind_node(const GDEFSTOR_QueryNode * n) {
+int has_blind_node(const GDEFSTOR_QueryNode * n) {
   size_t i;
   if (n == NULL) {
     return 0;
@@ -1622,7 +1514,7 @@ static int has_blind_node(const GDEFSTOR_QueryNode * n) {
 }
 
 /* Whether a tree has an operand that reads the source. */
-static int reads_source(const GDEFSTOR_QueryNode * n) {
+int reads_source(const GDEFSTOR_QueryNode * n) {
   size_t i;
   if (n == NULL) {
     return 0;
@@ -1638,7 +1530,7 @@ static int reads_source(const GDEFSTOR_QueryNode * n) {
   return 0;
 }
 
-static GDEFSTOR_Result scan_type(Engine * e, const GDEFSTOR_Type * t,
+GDEFSTOR_Result scan_type(Engine * e, const GDEFSTOR_Type * t,
     Inner * into) {
   GDEFSTOR_ModelVisitor v;
   GDEFSTOR_Result rc;
@@ -1646,10 +1538,10 @@ static GDEFSTOR_Result scan_type(Engine * e, const GDEFSTOR_Type * t,
   v.ctx = e;
   v.entity = on_entity;
   v.item = on_item;
-  if (has_blind_node(e->plan->query->where)) {
+  if (e->wants_blind || has_blind_node(e->plan->query->where)) {
     v.blind = on_blind;
   }
-  if (query_reads_who(e->plan->query)) {
+  if (e->wants_who || query_reads_who(e->plan->query)) {
     v.revision = on_revision;
   }
   e->scanned = t;

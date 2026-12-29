@@ -138,3 +138,55 @@ the same total. Nothing in a query reaches a statement but as a bound value,
 and every path is a declared field, so a SQL backend can compile each to an
 indexed column of a current table (`EXISTS` to a semi-join on the reference
 column) without scanning.
+
+## Nested queries
+
+`gdefstor_nested_query()` (`nested_query.h`, which states every rule) asks for
+a whole tree in one call: the records of one type, the records they reach and
+the lists under them, filtered, trimmed, sorted and capped, as flat rows that
+say where each belongs. A query is a list of **nodes**, each under an earlier
+one:
+
+| Node | Stands for |
+|---|---|
+| base | the records of one type, filtered, sorted and paged |
+| items | the items of a list inside the parent's record |
+| follow | the record a reference field names |
+| match | the record whose field equals the parent record's creator |
+| reverse | the records whose reference field holds the parent's id |
+| link | the records reached through the rows of a linking type |
+
+A node that names records lists the types it allows, each with a `where` tree
+(the predicate language above, unchanged) and field conditions. A record that
+is not saved, is deleted or fails `where` is absent: it is not shown, filtered
+on, sorted by or counted. A field whose condition is false for a record has no
+value anywhere the query reads it.
+
+A node may also carry **path predicates**: `require`, which filters the node's
+records or items, and `trim`, which shortens a list without filtering its
+parent. Their operands name nodes, so a condition reads through references and
+lists: "posts with a tag labelled x" requires, at the base, the label of the
+tag node. `TYPE` and `MISSING` exist only here.
+
+The answer is one row per base record and per list item, depth first, with the
+list each item is in, its number in it and the list's total before the cap.
+Columns are facts and field values of a row's own record and of the records it
+follows, or **tests**: a `where` predicate answered for that record. A
+`row_budget` bounds the whole answer: over it the call is
+`GDEFSTOR_ERR_BUDGET` and returns nothing.
+
+The call checks no permission. A caller that serves a visitor puts the
+visitor's access rules into every target's `where` and conditions, so that the
+rule that hides a record from a list also hides it from a filter and a sort.
+
+A backend answers through `GDEFSTOR_ModelBackend::nested_query` (optional:
+without it the call is `GDEFSTOR_ERR_UNSUPPORTED`), handed the checked query
+and the declaration of every type it reads, and must give the answer of
+`gdefstor_model_nested_scan()`: the same rows, values, languages and totals.
+The port verifies the shape of what it is given (row order and depth, item
+numbers and the budget) and answers `GDEFSTOR_ERR_INTERNAL` for a backend that
+breaks it. The reference engine reads each type the query names once and finds
+linked records by sorted indexes. The conformance suite is `nested.inc`, which
+a backend that serves the call includes after `model.inc`, with
+`nested_sweep.inc` beside it.
+

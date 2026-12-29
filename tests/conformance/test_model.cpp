@@ -787,6 +787,13 @@ static GDEFSTOR_Result s_query(void * ctx, const char * t, size_t tl,
   return gdefstor_model_scan(plan, s_scan, &sc, out);
 }
 
+static GDEFSTOR_Result s_nested_query(void * ctx, const char * t, size_t tl,
+    const GDEFSTOR_ModelNestedPlan * plan, GDEFSTOR_ModelNestedHits * out) {
+  ScanCtx sc;
+  sc.tenant = view(static_cast<Scratch *>(ctx), nullptr, t, tl);
+  return gdefstor_model_nested_scan(plan, s_scan, &sc, out);
+}
+
 static GDEFSTOR_Result s_rebuild(void * ctx, void * txn) {
   (void)ctx;
   derive(static_cast<Txn *>(txn)->copy);
@@ -1347,6 +1354,8 @@ static void ScratchBackend(const GDEFSTOR_Allocator * alloc,
   mb.reference_values = s_reference_values;
   mb.draft_list = s_draft_list;
   mb.query = s_query;
+  mb.nested_ctx = mb.ctx;
+  mb.nested_query = s_nested_query;
   mb.rebuild = s_rebuild;
   mb.dump = s_dump;
   mb.blind_ctx = s;
@@ -1462,6 +1471,8 @@ TEST_F(ModelBackendStamp, AnEmptyRecordStampIsCorrupt) {
       2, nullptr, 1234, &zip, &len));
   EXPECT_EQ(nullptr, zip);
 }
+
+#include "nested.inc"
 
 } /* namespace model_conformance */
 

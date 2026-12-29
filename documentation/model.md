@@ -404,6 +404,10 @@ and date comparison, `and`/`or`/`not`, the `EXISTS` semi-join that relations
 are, a sort, an offset and a limit, a total, and the row as the final
 tiebreak. `documentation/query.md` says what each means and what is refused.
 
+`gdefstor_nested_query()` (`nested_query.h`) takes a tree of such queries in
+one call, with the lists under each record; `documentation/query.md`, "Nested
+queries".
+
 ## The blind index and subjects
 
 AD-14 and AD-19, as `ENTITY-STORAGE-DESIGN.md` ("Personal data", items 2 to
@@ -710,7 +714,9 @@ in that header: truth is append-only and `valid_to` is set once; current
 tables are derived and rebuild to the same; a read with no transaction sees
 the last commit. `query` must answer exactly as `gdefstor_model_scan()`, the
 reference engine, which a backend with no engine of its own calls from its
-`query` (the memory backend does). The struct has one size,
+`query` (the memory backend does). `nested_query` is optional and called with
+`nested_ctx`; it must answer exactly as `gdefstor_model_nested_scan()`, which
+a backend without an engine of its own calls from it. The struct has one size,
 `sizeof(GDEFSTOR_ModelBackend)`, which `size` says; a backend that says
 another is refused at open (AD-34: no size steps before the suite's first
 release). The members past the required ones are optional, each family
@@ -753,7 +759,9 @@ Every backend runs the conformance suite, installed beside the port:
 and a seeded random sweep of declarations, saves, drafts, reverts, reorders,
 conflicts, state changes and queries checked against a model written apart
 from the library), `system.inc` (records, counters and the outbox, which
-`model.inc` includes, with a seeded sweep of their own), `language.inc` (the
+`model.inc` includes, with a seeded sweep of their own), `nested.inc` (the
+nested query, which a backend that serves it includes after `model.inc`, with
+the seeded sweep `nested_sweep.inc`), `language.inc` (the
 language axis, which `model.inc` includes, with a seeded multilingual sweep),
 `snapshot.inc` (export and import, which `model.inc` includes),
 `snapshot_fixture.inc` (the tenant those cases and the cross-backend round

@@ -56,6 +56,8 @@ const char * gdefstor_result_string(GDEFSTOR_Result result) {
     return "Writer busy";
   case GDEFSTOR_ERR_CONFLICT:
     return "Revision conflict";
+  case GDEFSTOR_ERR_BUDGET:
+    return "Row budget exceeded";
   case GDEFSTOR_RESULT_COUNT:
   default:
     return "Unknown error";

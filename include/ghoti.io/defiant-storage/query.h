@@ -218,7 +218,10 @@ typedef enum GDEFSTOR_QueryKind {
   GDEFSTOR_QUERY_ENTITY,    ///< The entity's public id.
   GDEFSTOR_QUERY_FIELD,     ///< The values of a field path.
   GDEFSTOR_QUERY_VALUES,    ///< Typed constants.
-  GDEFSTOR_QUERY_META       ///< A fact of the entity record.
+  GDEFSTOR_QUERY_META,      ///< A fact of the entity record.
+  /** The record's type name, a text. A nested query's alone
+   * (nested_query.h): an entity query and a count refuse it. */
+  GDEFSTOR_QUERY_TYPE
 } GDEFSTOR_QueryKind;
 
 /** The facts of an entity record a ::GDEFSTOR_QUERY_META operand reads. */
@@ -244,6 +247,9 @@ typedef struct GDEFSTOR_QueryOperand {
   const GDEFSTOR_Value * values; ///< VALUES: the constants.
   size_t value_count;         ///< VALUES: how many, at most ::GDEFSTOR_QUERY_MAX_TEXTS.
   int meta;                   ///< META: a ::GDEFSTOR_QueryMeta.
+  /** The node of a nested query the operand is read at (nested_query.h).
+   * 0 everywhere else: an entity query and a count refuse another value. */
+  size_t node;
 } GDEFSTOR_QueryOperand;
 
 /** What a node asks. */
@@ -270,7 +276,10 @@ typedef enum GDEFSTOR_QueryOp {
    * predicates"). */
   GDEFSTOR_QUERY_CONTAINS,
   /** Some left text begins with some right text, case ignored. */
-  GDEFSTOR_QUERY_STARTS_WITH
+  GDEFSTOR_QUERY_STARTS_WITH,
+  /** Some instance the left operand reads has no value. A path predicate's
+   * alone (nested_query.h): an entity query and a count refuse it. */
+  GDEFSTOR_QUERY_MISSING
 } GDEFSTOR_QueryOp;
 
 /** A node of the predicate tree. */
