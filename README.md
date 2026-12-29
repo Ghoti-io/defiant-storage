@@ -190,8 +190,8 @@ still change. Everything in the table above is implemented.
 ## Working on Defiant Storage
 
 Defiant Storage needs [CUtil](https://github.com/Ghoti-io/cutil) (fibers and
-memory), [Text](https://github.com/Ghoti-io/text) (JSON) and [Archive](https://github.com/Ghoti-io/archive) (zip
-files). The suite installs them for you. The
+memory), [Text](https://github.com/Ghoti-io/text) (JSON), [Archive](https://github.com/Ghoti-io/archive) (zip
+files) and [Unicode](https://github.com/Ghoti-io/unicode) (the case fold of text searches). The suite installs them for you. The
 tests also need [GoogleTest](https://github.com/google/googletest).
 
 From the directory that holds `suite/` and `libs/`, after a local install:

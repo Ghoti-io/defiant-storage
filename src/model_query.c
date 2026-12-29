@@ -219,6 +219,10 @@ static int same_class(const Class * a, const Class * b) {
          a->scale == b->scale;
 }
 
+static int text_op(int op) {
+  return op == GDEFSTOR_QUERY_CONTAINS || op == GDEFSTOR_QUERY_STARTS_WITH;
+}
+
 static GDEFSTOR_Result check_node(Check * c, const GDEFSTOR_QueryNode * n,
     const GDEFSTOR_Type * here, size_t depth, int in_exists) {
   size_t i;
@@ -287,7 +291,9 @@ static GDEFSTOR_Result check_node(Check * c, const GDEFSTOR_QueryNode * n,
   case GDEFSTOR_QUERY_LT:
   case GDEFSTOR_QUERY_LE:
   case GDEFSTOR_QUERY_GT:
-  case GDEFSTOR_QUERY_GE: {
+  case GDEFSTOR_QUERY_GE:
+  case GDEFSTOR_QUERY_CONTAINS:
+  case GDEFSTOR_QUERY_STARTS_WITH: {
     Class l;
     Class r;
     if (n->child_count != 0) {
@@ -304,6 +310,13 @@ static GDEFSTOR_Result check_node(Check * c, const GDEFSTOR_QueryNode * n,
       return rc;
     }
     if (!same_class(&l, &r)) {
+      return GDEFSTOR_ERR_INVALID;
+    }
+    /* A text predicate reads texts, and no reference read as one. */
+    if (text_op(n->op) &&
+        (((n->left.flags | n->right.flags) & GDEFSTOR_QUERY_AS_TEXT) != 0 ||
+            (l.type != 0 && l.type != GDEFSTOR_FIELD_TEXT) ||
+            (r.type != 0 && r.type != GDEFSTOR_FIELD_TEXT))) {
       return GDEFSTOR_ERR_INVALID;
     }
     if (n->op >= GDEFSTOR_QUERY_LT && n->op <= GDEFSTOR_QUERY_GE &&
@@ -794,6 +807,34 @@ static GDEFSTOR_Result eval(Engine * e, const GDEFSTOR_QueryNode * n,
     const GDEFSTOR_Type * here, const Snap * snap, const Snap * outer,
     int * out);
 
+/* Whether some value of @p l holds (or begins with) some value of @p r, both
+ * folded. */
+static GDEFSTOR_Result text_pair(Engine * e, int op, const Set * l,
+    const Set * r, int * out) {
+  size_t a;
+  size_t b;
+  GDEFSTOR_Result rc = GDEFSTOR_OK;
+  *out = 0;
+  for (a = 0; rc == GDEFSTOR_OK && a < l->n && !*out; a++) {
+    uint8_t * hay = NULL;
+    size_t hay_len = 0;
+    rc = gdefstor_text_fold(e->alloc, l->v[a]->bytes, l->v[a]->len, &hay,
+        &hay_len);
+    for (b = 0; rc == GDEFSTOR_OK && b < r->n && !*out; b++) {
+      uint8_t * needle = NULL;
+      size_t needle_len = 0;
+      rc = gdefstor_text_fold(e->alloc, r->v[b]->bytes, r->v[b]->len, &needle,
+          &needle_len);
+      if (rc == GDEFSTOR_OK) {
+        *out = gdefstor_model_text_holds(op, hay, hay_len, needle, needle_len);
+      }
+      gcu_allocator_free(e->alloc, needle);
+    }
+    gcu_allocator_free(e->alloc, hay);
+  }
+  return rc;
+}
+
 /* Blind equality: some current item of the field's group has a value whose
  * version (the item and its valid_from) has a blind row of this field with
  * this MAC. A blind row of an older version of the item does not count. */
@@ -946,6 +987,13 @@ static GDEFSTOR_Result eval(Engine * e, const GDEFSTOR_QueryNode * n,
       }
     } else {
       set_release(e, &l);
+      return rc;
+    }
+    if (text_op(n->op)) {
+      rc = text_pair(e, n->op, &l, &r, &found);
+      set_release(e, &l);
+      set_release(e, &r);
+      *out = found;
       return rc;
     }
     /* Some pair stands in the relation; != is "no pair is equal". */

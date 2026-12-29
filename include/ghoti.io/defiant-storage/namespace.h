@@ -110,6 +110,7 @@
 #define gdefstor_allocator_default GHOTIIO_DEFSTOR(gdefstor_allocator_default)
 #define gdefstor_bytes_free GHOTIIO_DEFSTOR(gdefstor_bytes_free)
 #define gdefstor_limits_default GHOTIIO_DEFSTOR(gdefstor_limits_default)
+#define gdefstor_text_fold GHOTIIO_DEFSTOR(gdefstor_text_fold)
 #define gdefstor_query_result_entity \
   GHOTIIO_DEFSTOR(gdefstor_query_result_entity)
 #define gdefstor_query_result_free GHOTIIO_DEFSTOR(gdefstor_query_result_free)

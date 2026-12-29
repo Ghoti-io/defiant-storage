@@ -2065,6 +2065,41 @@ TEST(StructSizes, TheBackendsHereAreAcceptedAtOnlyTheirOwnSize) {
       probes);
 }
 
+/* The fold the text predicates compare (query.h). */
+static std::string Folded(const std::string & in,
+    GDEFSTOR_Result want = GDEFSTOR_OK) {
+  uint8_t * out = nullptr;
+  size_t n = 0;
+  EXPECT_EQ(want, gdefstor_text_fold(nullptr,
+      reinterpret_cast<const uint8_t *>(in.data()), in.size(), &out, &n));
+  std::string r(out == nullptr ? "" : reinterpret_cast<char *>(out), n);
+  if (out != nullptr) {
+    EXPECT_EQ('\0', out[n]);
+    gcu_allocator_free(nullptr, out);
+  }
+  return r;
+}
+
+TEST(TextFold, CaseAndNormalForm) {
+  EXPECT_EQ("", Folded(""));
+  EXPECT_EQ("strasse", Folded("STRA\xC3\x9F" "E"));
+  /* Composed and decomposed fold alike, and compose. */
+  EXPECT_EQ("caf\xC3\xA9", Folded("Cafe\xCC\x81"));
+  EXPECT_EQ("caf\xC3\xA9", Folded("CAF\xC3\x89"));
+  /* The default (not Turkic) folding of I and of I with a dot. */
+  EXPECT_EQ("i", Folded("I"));
+  EXPECT_EQ("i\xCC\x87", Folded("\xC4\xB0"));
+  /* A stored text holds no NUL, and neither does a folded one. */
+  Folded(std::string("A\0B", 3), GDEFSTOR_ERR_INVALID);
+  /* A run of combining marks as long as a text may hold. */
+  std::string marks = "A";
+  for (int i = 0; i < 5000; i++) {
+    marks += "\xCC\x81";
+  }
+  EXPECT_EQ(2u + 4999u * 2u, Folded(marks).size());
+  Folded("\xC3", GDEFSTOR_ERR_INVALID);
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

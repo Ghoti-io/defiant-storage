@@ -28,6 +28,7 @@
 #define GHOTI_IO_GDEFSTOR_SRC_MODEL_INTERNAL_H
 
 #include <ghoti.io/defiant-storage/macros.h>
+#include <ghoti.io/defiant-storage/query.h>
 #include "internal.h"
 #include <ghoti.io/text/json.h>
 #include <stddef.h>
@@ -260,6 +261,11 @@ int gdefstor_model_value_equal(const GDEFSTOR_Value * a,
  * (type 0) is before every value. */
 int gdefstor_model_value_compare(const GDEFSTOR_Value * a,
     const GDEFSTOR_Value * b);
+
+/* CONTAINS or STARTS_WITH of two folded texts (gdefstor_text_fold()). */
+#define gdefstor_model_text_holds GHOTIIO_DEFSTOR(gdefstor_model_text_holds)
+int gdefstor_model_text_holds(int op, const uint8_t * hay, size_t hay_len,
+    const uint8_t * needle, size_t needle_len);
 
 /* A copy that owns its bytes; -0.0 becomes 0.0. */
 GDEFSTOR_Result gdefstor_model_value_copy(const GDEFSTOR_Allocator * alloc,

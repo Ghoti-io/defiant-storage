@@ -53,6 +53,17 @@ What it supports:
 - **The source.** A `FIELD` or `BLIND` operand with `GDEFSTOR_QUERY_SOURCE`
   reads each record's source whatever the order, so that one query can filter
   a list in a visitor's language and decide in the source.
+- `CONTAINS` and `STARTS_WITH` ask whether some value on the left holds, or
+  begins with, some value on the right. Both sides are text fields or text
+  constants (not a reference read as text). They ignore case: each side is
+  folded by `gdefstor_text_fold()` (NFC of the full default case folding of
+  the NFD of the text, not Turkic) and the folded bytes are compared, so
+  `strasse` is found in `Straße` and composed and decomposed spellings match,
+  while `e` does not match `é`. A needle may match inside an expansion (`s`
+  in `ß`). An empty needle holds for any text. A backend that stores a copy of
+  a text to search stores the folded one; no backend uses its engine's case
+  functions, `LIKE` or collations, which differ between engines and versions.
+  `=`, `!=`, `in`, order and sorting compare bytes.
 - `and`, `or` and `not` are the usual truth tables; an `and` or `or` with no
   children is true and false.
 - `EXISTS` names another declared type and holds when some entity of it

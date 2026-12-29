@@ -52,6 +52,20 @@
  * `=` does not; `in` is `=` against a list. `and`, `or` and `not` are the
  * usual truth tables, and an `and` or `or` with no children is true and false.
  *
+ * ## Text predicates
+ *
+ * ::GDEFSTOR_QUERY_CONTAINS and ::GDEFSTOR_QUERY_STARTS_WITH ask whether some
+ * value on the left holds, or begins with, some value on the right. Both sides
+ * are TEXT fields or TEXT constants; a reference, ::GDEFSTOR_QUERY_AS_TEXT, a
+ * META fact and every other type are ::GDEFSTOR_ERR_INVALID. They ignore case:
+ * each side is folded by gdefstor_text_fold() and the folded bytes are
+ * compared. So `strasse` is found in a text that writes it with a sharp s,
+ * composed and decomposed spellings match each other, `e` does not match an
+ * accented one, and a needle may match inside an expansion (`s` in a sharp s).
+ * The fold is not locale-specific. An empty right side holds for any text,
+ * the empty text of a field flagged ::GDEFSTOR_QUERY_EMPTY_IF_NONE with no
+ * value included. `=`, `!=`, `in`, order and sorting are by bytes, case kept.
+ *
  * ## Languages
  *
  * A query binds **one fallback order of languages**
@@ -145,6 +159,7 @@
 #ifndef GHOTI_IO_GDEFSTOR_QUERY_H
 #define GHOTI_IO_GDEFSTOR_QUERY_H
 
+#include <ghoti.io/defiant-storage/allocator.h>
 #include <ghoti.io/defiant-storage/macros.h>
 #include <ghoti.io/defiant-storage/store.h>
 #include <ghoti.io/defiant-storage/value.h>
@@ -250,7 +265,12 @@ typedef enum GDEFSTOR_QueryOp {
    * CONST of one text, the ::GDEFSTOR_BLIND_MAC_BYTES bytes of a MAC: holds
    * when some current value version of the field has a blind row with that
    * MAC ("Blind-index equality"). */
-  GDEFSTOR_QUERY_BLIND
+  GDEFSTOR_QUERY_BLIND,
+  /** Some left text holds some right text, case ignored ("Text
+   * predicates"). */
+  GDEFSTOR_QUERY_CONTAINS,
+  /** Some left text begins with some right text, case ignored. */
+  GDEFSTOR_QUERY_STARTS_WITH
 } GDEFSTOR_QueryOp;
 
 /** A node of the predicate tree. */
@@ -269,6 +289,29 @@ typedef struct GDEFSTOR_QuerySort {
   GDEFSTOR_QueryOperand key; ///< FIELD, META or ENTITY ("Order and pages").
   int descending;            ///< Largest first.
 } GDEFSTOR_QuerySort;
+
+/**
+ * @brief Fold a text as the text predicates compare it: NFC of the full
+ * default case folding (not Turkic) of the NFD of @p text.
+ *
+ * Every backend compares these bytes, so that they all give one answer; a
+ * backend that stores a copy of a text to search stores this. Unicode's
+ * stability policies keep the result for assigned code points the same in
+ * later Unicode versions.
+ *
+ * @param alloc Allocates the result, or NULL for the default allocator.
+ * @param text UTF-8 without NUL, or NULL with @p len 0.
+ * @param len Its length in bytes.
+ * @param[out] out The folded text, NUL-terminated, to be freed with
+ *   @p alloc. Set on ::GDEFSTOR_OK for every input, the empty one included.
+ * @param[out] out_len Its length, the NUL not counted.
+ * @return ::GDEFSTOR_OK, ::GDEFSTOR_ERR_INVALID (a NULL output, or bytes that
+ *   are not UTF-8 or hold a NUL), ::GDEFSTOR_ERR_LIMIT or
+ *   ::GDEFSTOR_ERR_OOM.
+ */
+GDEFSTOR_API GDEFSTOR_Result gdefstor_text_fold(
+    const GDEFSTOR_Allocator * alloc, const uint8_t * text, size_t len,
+    uint8_t ** out, size_t * out_len);
 
 /** A query. Begins with @ref size. */
 typedef struct GDEFSTOR_Query {

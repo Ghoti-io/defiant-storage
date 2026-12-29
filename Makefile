@@ -422,8 +422,18 @@ ifndef SKIP_DEP_CHECK
 $(error ghoti.io-archive was not found by pkg-config. Install it - the suite's install.sh (https://github.com/Ghoti-io/suite) builds and installs every library in dependency order - and pass the same PREFIX here, or point PKG_CONFIG_PATH at the directory holding its .pc file.)
 endif
 endif
-INCLUDE += $(TEXT_CFLAGS) $(ARCHIVE_CFLAGS)
-DEP_LIBS := $(CUTIL_LIBS) $(TEXT_LIBS) $(ARCHIVE_LIBS)
+# ghoti.io-unicode, for the case fold and normalization of the text
+# predicates (query.h). Same resolution as cutil.
+UNICODE_PC ?= ghoti.io-unicode$(BRANCH)
+UNICODE_CFLAGS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --cflags $(UNICODE_PC) 2>/dev/null)
+UNICODE_LIBS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs $(UNICODE_PC) 2>/dev/null)
+ifeq ($(strip $(UNICODE_CFLAGS)),)
+ifndef SKIP_DEP_CHECK
+$(error ghoti.io-unicode was not found by pkg-config. Install it - the suite's install.sh (https://github.com/Ghoti-io/suite) builds and installs every library in dependency order - and pass the same PREFIX here, or point PKG_CONFIG_PATH at the directory holding its .pc file.)
+endif
+endif
+INCLUDE += $(TEXT_CFLAGS) $(ARCHIVE_CFLAGS) $(UNICODE_CFLAGS)
+DEP_LIBS := $(CUTIL_LIBS) $(TEXT_LIBS) $(ARCHIVE_LIBS) $(UNICODE_LIBS)
 
 # Automatically collect all .c source files under the src directory.
 SOURCES := $(shell find src -type f -name '*.c')
@@ -867,7 +877,7 @@ check-sizes: ## Every size-member struct is listed and probed, no size prefix is
 	@tools/check-size-structs.sh . tests/conformance/size_structs.inc
 
 check-model: ## Fail unless each defect planted in the entity port turns a named test red
-	@tools/check-model.sh "$(MAKE)" "$(BUILD_DIR)" $(if $(PREFIX),PREFIX=$(PREFIX)) CUTIL_PC=$(CUTIL_PC) TEXT_PC=$(TEXT_PC) ARCHIVE_PC=$(ARCHIVE_PC) $(PLANT_PATHS)
+	@tools/check-model.sh "$(MAKE)" "$(BUILD_DIR)" $(if $(PREFIX),PREFIX=$(PREFIX)) CUTIL_PC=$(CUTIL_PC) TEXT_PC=$(TEXT_PC) ARCHIVE_PC=$(ARCHIVE_PC) UNICODE_PC=$(UNICODE_PC) $(PLANT_PATHS)
 
 check-symbols: ## Fail if any exported symbol lacks the version namespace
 check-symbols: $(APP_DIR)/$(TARGET)
@@ -1326,7 +1336,7 @@ LDCONF_INSTALL_PATH ?= /etc/ld.so.conf.d
 # What goes in the .pc Requires: field. Built from the same variables the
 # compile uses, so a dependency on another branch cannot be named one way for
 # the build and another way for consumers.
-PC_REQUIRES := $(CUTIL_PC),$(TEXT_PC),$(ARCHIVE_PC)
+PC_REQUIRES := $(CUTIL_PC),$(TEXT_PC),$(ARCHIVE_PC),$(UNICODE_PC)
 CONFORMANCE_DIR := $(abspath $(PC_INSTALL_PATH)/../ghoti.io/$(PROJECT)$(BRANCH)/conformance)
 
 # Where this project's own .pc file is installed.

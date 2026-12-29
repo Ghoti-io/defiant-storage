@@ -568,7 +568,10 @@ export writes (`GDEFSTOR_ERR_CORRUPT`), and writes nothing when it refuses.
 
 ## Derived data
 
-The current tables, the newest state and the public-id lookup are derived:
+The current tables, the newest state and the public-id lookup are derived. A
+backend may also keep, beside each current text that is not personal, a copy
+folded by `gdefstor_text_fold()`, which is what `CONTAINS` and `STARTS_WITH`
+compare (query.h); it is derived like the rest and never exported. They are
 written in the same transaction as the truth and rebuildable from it.
 `gdefstor_model_rebuild()` drops and rebuilds them in a write. The
 conformance suite checks that a rebuild changes nothing and that queries
