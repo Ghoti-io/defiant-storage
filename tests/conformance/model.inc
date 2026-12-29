@@ -2122,6 +2122,19 @@ TEST_F(ModelRequired, PublishingNeedsThemAtEveryDepth) {
   EXPECT_EQ(GDEFSTOR_OK, State("p1", 1, 0));
 }
 
+/* A required field that has since been retired is asked of nobody. */
+TEST_F(ModelRequired, ARetiredFieldIsNotAskedFor) {
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.note",
+      {F("title", GDEFSTOR_FIELD_TEXT),
+          F("code", GDEFSTOR_FIELD_TEXT, GDEFSTOR_FIELD_REQUIRED)}));
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.note", {F("title", GDEFSTOR_FIELD_TEXT)}));
+  Node n;
+  n.Set("title", Text("one"));
+  ASSERT_EQ(GDEFSTOR_OK, Create("site.note", "n1"));
+  ASSERT_EQ(GDEFSTOR_OK, SaveNode("n1", n));
+  EXPECT_EQ(GDEFSTOR_OK, State("n1", 1, 0));
+}
+
 TEST_F(ModelRequired, ARecordWithNoRevisionHasNoValues) {
   ASSERT_EQ(GDEFSTOR_OK, Create(kPo, "p1"));
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, State("p1", 1, 0));
