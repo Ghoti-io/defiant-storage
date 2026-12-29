@@ -1573,24 +1573,6 @@ TEST_F(ModelNestedDamaged, RowsThatDoNotAnswerTheQueryAreNoResult) {
   }
 }
 
-class ModelNestedUnserved : public ModelNested {
- protected:
-  void SetUp() override {
-    ::ModelBackendHook = [](GDEFSTOR_ModelBackend * mb) {
-      mb->nested_query = nullptr;
-    };
-    ModelNested::SetUp();
-    ::ModelBackendHook = nullptr;
-  }
-};
-
-TEST_F(ModelNestedUnserved, ABackendWithoutItIsUnsupported) {
-  Tree t;
-  t.Base(kPost);
-  t.Col(t.Ent(0));
-  EXPECT_EQ(GDEFSTOR_ERR_UNSUPPORTED, Fetch(store, t).rc);
-}
-
 } /* namespace */
 } /* namespace nested */
 
@@ -1702,6 +1684,11 @@ TEST(ModelPort, ABackendOfAnotherSizeIsRefused) {
     EXPECT_EQ(GDEFSTOR_ERR_INVALID, gdefstor_store_open(&other, nullptr,
         nullptr, &store)) << size;
   }
+  /* A nested query is no optional family: a backend without one is refused. */
+  GDEFSTOR_ModelBackend without = mb;
+  without.nested_query = nullptr;
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, gdefstor_store_open(&without, nullptr,
+      nullptr, &store));
   ASSERT_EQ(GDEFSTOR_OK, gdefstor_store_open(&mb, nullptr, nullptr, &store));
   gdefstor_store_destroy(store); /* destroys the backend, once */
 }

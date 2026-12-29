@@ -1255,9 +1255,9 @@ class ModelNestedSweep : public ModelNested {
       }
     }
   }
-};
 
-TEST_F(ModelNestedSweep, SeededQueriesAgreeWithAModel) {
+  /* A method, so that a backend can run the sweep again in another state. */
+  void RunSweep() {
   Reached reached;
   int failures = 0;
   for (uint32_t seed = 1; seed <= 120 && failures == 0; seed++) {
@@ -1313,4 +1313,9 @@ TEST_F(ModelNestedSweep, SeededQueriesAgreeWithAModel) {
   EXPECT_GT(reached.ties, 0);
   EXPECT_GT(reached.over, 0);
   EXPECT_GT(reached.rows, 1000);
+  }
+};
+
+TEST_F(ModelNestedSweep, SeededQueriesAgreeWithAModel) {
+  RunSweep();
 }

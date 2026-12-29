@@ -714,8 +714,8 @@ in that header: truth is append-only and `valid_to` is set once; current
 tables are derived and rebuild to the same; a read with no transaction sees
 the last commit. `query` must answer exactly as `gdefstor_model_scan()`, the
 reference engine, which a backend with no engine of its own calls from its
-`query` (the memory backend does). `nested_query` is optional and called with
-`nested_ctx`; it must answer exactly as `gdefstor_model_nested_scan()`, which
+`query` (the memory backend does). `nested_query` is required too and called
+with `nested_ctx`; it must answer exactly as `gdefstor_model_nested_scan()`, which
 a backend without an engine of its own calls from it. The struct has one size,
 `sizeof(GDEFSTOR_ModelBackend)`, which `size` says; a backend that says
 another is refused at open (AD-34: no size steps before the suite's first

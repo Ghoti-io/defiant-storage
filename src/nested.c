@@ -939,9 +939,6 @@ GDEFSTOR_Result gdefstor_nested_query(GDEFSTOR_Store * store,
   if (!gdefstor_span_ok(tenant, tenant_len, store->limits.max_tenant_bytes)) {
     return GDEFSTOR_ERR_INVALID;
   }
-  if (store->model.nested_query == NULL) {
-    return GDEFSTOR_ERR_UNSUPPORTED;
-  }
   memset(&p, 0, sizeof p);
   p.q = query;
   p.c.store = store;

@@ -694,14 +694,13 @@ typedef struct GDEFSTOR_ModelBackend {
    * @ref blind_ctx, and only on a backend that serves the blind index. */
   GDEFSTOR_Result (*blind_put)(void * blind_ctx, void * txn,
       const GDEFSTOR_Type * type, uint64_t row, const GDEFSTOR_ModelBlind * b);
-  /* ---- nested queries (nested_query.h): optional ------------------------- */
+  /* ---- nested queries (nested_query.h) ----------------------------------- */
   /** The context @ref nested_query is called with, kept apart from @ref ctx
    * for the reason @ref index_ctx is. */
   void * nested_ctx;
   /** Answer a checked nested query over the last commit, exactly as
    * gdefstor_model_nested_scan() would, stopping with ::GDEFSTOR_ERR_BUDGET
-   * at the first row past the budget. May be NULL: the port then answers
-   * ::GDEFSTOR_ERR_UNSUPPORTED. */
+   * at the first row past the budget. Required, as @ref query is. */
   GDEFSTOR_Result (*nested_query)(void * nested_ctx, const char * tenant,
       size_t tenant_len, const GDEFSTOR_ModelNestedPlan * plan,
       GDEFSTOR_ModelNestedHits * out);

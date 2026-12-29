@@ -1201,6 +1201,160 @@ TEST_F(ModelNested, APersonalFieldIsMatchedByItsBlindValueAndComesBackSealed) {
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, Fetch(store, t).rc);
 }
 
+/* The membership rule read along a path: the record's side is a list's values
+ * at all its instances, with the empty text when some instance has no value;
+ * no instance is no value at all. */
+inline const GDEFSTOR_QueryNode * StepMembership(Tree & t,
+    const char * principal) {
+  Q & q = t.q;
+  GDEFSTOR_QueryOperand c1 = q.Field("c1");
+  c1.flags |= GDEFSTOR_QUERY_EMPTY_IF_NONE;
+  return q.Op(GDEFSTOR_QUERY_EXISTS,
+      {q.Op(GDEFSTOR_QUERY_AND,
+          {q.Cmp(GDEFSTOR_QUERY_EQ, q.Field("c0"),
+               q.Values({Text(principal)})),
+              q.Cmp(GDEFSTOR_QUERY_EQ, c1,
+                  t.F(1, "steps.text", GDEFSTOR_QUERY_OUTER |
+                      GDEFSTOR_QUERY_EMPTY_IF_NONE))})},
+      kMember);
+}
+
+TEST_F(ModelNested, MembershipAlongAPathReadsEveryInstance) {
+  auto post = [&](const char * id, std::vector<const char *> steps) {
+    Node n = Post(id, 1, nullptr);
+    for (const char * s : steps) {
+      Node & item = n.Add("steps");
+      if (s != nullptr) {
+        item.Set("text", Text(s));
+      }
+    }
+    Make(kPost, id, n);
+  };
+  post("bare", {});
+  post("mixed", {"a", nullptr});
+  post("x", {"x"});
+  post("a", {"a"});
+  Row(kMember, "m1", Text("pr1")); /* no c1 */
+  Row(kMember, "m3", Text("pr3"), "a");
+  auto required = [&](const char * principal, bool negated) {
+    Tree t;
+    t.Base(kPost);
+    t.Items(0, "steps", false);
+    t.Col(t.Ent(0));
+    const GDEFSTOR_QueryNode * m = StepMembership(t, principal);
+    t.nodes[0].require = negated ? t.Not(m) : m;
+    return Fetch(store, t).rows;
+  };
+  EXPECT_EQ((Rows{"1: 0=mixed"}), required("pr1", false));
+  EXPECT_EQ((Rows{"1: 0=bare", "2: 0=x", "3: 0=a"}), required("pr1", true));
+  EXPECT_EQ((Rows{"1: 0=mixed", "2: 0=a"}), required("pr3", false));
+  EXPECT_EQ((Rows{"1: 0=bare", "2: 0=x"}), required("pr3", true));
+  auto trimmed = [&](const char * principal, bool negated) {
+    Tree t;
+    t.Base(kPost);
+    t.Items(0, "steps");
+    t.Col(t.Ent(0));
+    t.Col(t.F(1, "steps.text"));
+    const GDEFSTOR_QueryNode * m = StepMembership(t, principal);
+    t.nodes[1].trim = negated ? t.Not(m) : m;
+    return Fetch(store, t).rows;
+  };
+  /* A trimmed list numbers what it keeps: the valueless item of "mixed",
+   * its second, is its first here. */
+  EXPECT_EQ((Rows{"1: 0=bare", "2: 0=mixed", "2 1.1/1:", "3: 0=x", "4: 0=a"}),
+      trimmed("pr1", false));
+  EXPECT_EQ((Rows{"1: 0=bare", "2: 0=mixed", "2 1.1/1: 1=a@en", "3: 0=x",
+                "3 1.1/1: 1=x@en", "4: 0=a", "4 1.1/1: 1=a@en"}),
+      trimmed("pr1", true));
+  EXPECT_EQ((Rows{"1: 0=bare", "2: 0=mixed", "2 1.1/1: 1=a@en", "3: 0=x",
+                "4: 0=a", "4 1.1/1: 1=a@en"}),
+      trimmed("pr3", false));
+  EXPECT_EQ((Rows{"1: 0=bare", "2: 0=mixed", "2 1.1/1:", "3: 0=x",
+                "3 1.1/1: 1=x@en", "4: 0=a"}),
+      trimmed("pr3", true));
+}
+
+TEST_F(ModelNested, AMatchDoesNotSeeARecordWhoseKeyIsHidden) {
+  User("old", "o", "pr1");
+  User("new", "n", "pr1");
+  State("new", 1, 0);
+  Make(kPost, "p1", Post("one", 1, nullptr), "pr1");
+  Tree t;
+  t.Base(kPost);
+  t.Match(0, "principal", {t.T(kUser)});
+  t.Col(t.Ent(1));
+  EXPECT_EQ((Rows{"1: 0=old"}), Fetch(store, t).rows);
+  Tree hidden;
+  hidden.Base(kPost);
+  hidden.Match(0, "principal", {hidden.T(kUser, nullptr,
+      {{"principal", Published(hidden.q)}})});
+  hidden.Col(hidden.Ent(1));
+  EXPECT_EQ((Rows{"1: 0=new"}), Fetch(store, hidden).rows);
+}
+
+TEST_F(ModelNested, ARequiredReferenceAtTheBaseLeavesTheTotal) {
+  Blog();
+  Tree t;
+  t.Base(kPost);
+  t.Follow(0, "author", {t.T(kUser)});
+  t.nodes[1].required = 1;
+  t.Col(t.Ent(0));
+  t.limit = 1;
+  Out out = Fetch(store, t);
+  EXPECT_EQ(2, out.total);
+  EXPECT_EQ((Rows{"1: 0=p1"}), out.rows);
+}
+
+TEST_F(ModelNested, TextSortsByItsBytesAndNoValueIsBelowEveryValue) {
+  int n = 0;
+  for (const char * v : {"a", "", "B", (const char *)nullptr, "\xc3\xa9", "a"}) {
+    Node p = Post("t", 1, nullptr);
+    if (v != nullptr) {
+      p.Set("teaser", Text(v));
+    }
+    Make(kPost, "p" + std::to_string(n++), p);
+  }
+  Tree t;
+  t.Base(kPost);
+  t.Col(t.Ent(0));
+  t.Sort(0, {{t.F(0, "teaser"), false}});
+  EXPECT_EQ((Rows{"1: 0=p3", "2: 0=p1", "3: 0=p2", "4: 0=p0", "5: 0=p5",
+                "6: 0=p4"}),
+      Fetch(store, t).rows);
+  t.Sort(0, {{t.F(0, "teaser"), true}});
+  EXPECT_EQ((Rows{"1: 0=p4", "2: 0=p0", "3: 0=p5", "4: 0=p2", "5: 0=p1",
+                "6: 0=p3"}),
+      Fetch(store, t).rows);
+}
+
+TEST_F(ModelNested, APathIsReadInTheTargetTypeThatHasIt) {
+  Node page;
+  page.Set("title", Text("a page"));
+  Make(kPage, "g1", page);
+  Node first = Post("first", 1, nullptr);
+  first.Set("teaser", Text("soon"));
+  Make(kPost, "p1", first);
+  Node a = Post("a", 1, nullptr);
+  a.Set("about", Ref("g1"));
+  Make(kPost, "p2", a);
+  Node b = Post("b", 1, nullptr);
+  b.Set("about", Ref("p1"));
+  Make(kPost, "p3", b);
+  Tree t;
+  t.Base(kPost);
+  t.Follow(0, "about", {t.T(kPage), t.T(kPost)});
+  t.Col(t.Ent(0));
+  t.nodes[0].require = t.Eq(t.F(1, "teaser"), "soon");
+  EXPECT_EQ((Rows{"1: 0=p3"}), Fetch(store, t).rows);
+  t.nodes[0].require = t.Not(t.Eq(t.F(1, "teaser"), "soon"));
+  EXPECT_EQ((Rows{"1: 0=p1", "2: 0=p2"}), Fetch(store, t).rows);
+  t.nodes[0].require = nullptr;
+  t.Sort(0, {{t.Kind(1), false}});
+  EXPECT_EQ((Rows{"1: 0=p1", "2: 0=p2", "3: 0=p3"}), Fetch(store, t).rows);
+  t.Sort(0, {{t.Kind(1), true}});
+  EXPECT_EQ((Rows{"1: 0=p3", "2: 0=p2", "3: 0=p1"}), Fetch(store, t).rows);
+}
+
 #include "nested_sweep.inc"
 
 } /* namespace nested */

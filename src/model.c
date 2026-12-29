@@ -236,6 +236,7 @@ GDEFSTOR_Result gdefstor_store_open(const GDEFSTOR_ModelBackend * model,
       model->history == NULL || model->items == NULL ||
       model->draft_put == NULL || model->draft_get == NULL ||
       model->draft_delete == NULL || model->query == NULL ||
+      model->nested_query == NULL ||
       model->rebuild == NULL || model->dump == NULL ||
       model->type_list == NULL || model->reference_values == NULL ||
       model->draft_list == NULL) {

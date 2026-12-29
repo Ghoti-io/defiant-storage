@@ -180,8 +180,8 @@ The call checks no permission. A caller that serves a visitor puts the
 visitor's access rules into every target's `where` and conditions, so that the
 rule that hides a record from a list also hides it from a filter and a sort.
 
-A backend answers through `GDEFSTOR_ModelBackend::nested_query` (optional:
-without it the call is `GDEFSTOR_ERR_UNSUPPORTED`), handed the checked query
+A backend answers through `GDEFSTOR_ModelBackend::nested_query` (required,
+as `query` is), handed the checked query
 and the declaration of every type it reads, and must give the answer of
 `gdefstor_model_nested_scan()`: the same rows, values, languages and totals.
 The port verifies the shape of what it is given (row order and depth, item
