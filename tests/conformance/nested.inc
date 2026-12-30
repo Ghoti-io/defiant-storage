@@ -794,6 +794,145 @@ TEST_F(ModelNested, MembershipHoldsAlikeAtEveryDepth) {
   }
 }
 
+/* An index over both columns, and an entity of the row type that was never
+ * saved, so has no root row: both columns read the empty text. */
+TEST_F(ModelNested, MembershipSeesARowNeverSavedThroughAPairedIndex) {
+  Make(kPost, "none", Post("n", 1, nullptr));
+  Node a = Post("a", 2, nullptr);
+  a.Set("teaser", Text("a"));
+  Make(kPost, "some", a);
+  ASSERT_EQ(GDEFSTOR_OK, Create(kMember, "bare"));
+  for (const bool indexed : {false, true}) {
+    if (indexed) {
+      IndexMember();
+    }
+    Tree t;
+    Q & q = t.q;
+    GDEFSTOR_QueryOperand c0 = q.Field("c0");
+    GDEFSTOR_QueryOperand c1 = q.Field("c1");
+    GDEFSTOR_QueryOperand teaser = q.Field("teaser", true);
+    GDEFSTOR_QueryOperand group = q.Field("group", true);
+    for (GDEFSTOR_QueryOperand * o : {&c0, &c1, &teaser, &group}) {
+      o->flags |= GDEFSTOR_QUERY_EMPTY_IF_NONE;
+    }
+    t.Base(kPost, q.Op(GDEFSTOR_QUERY_EXISTS,
+        {q.Op(GDEFSTOR_QUERY_AND,
+            {q.Cmp(GDEFSTOR_QUERY_EQ, c0, teaser),
+                q.Cmp(GDEFSTOR_QUERY_EQ, c1, group)})},
+        kMember));
+    t.Col(t.Ent(0));
+    EXPECT_EQ((Rows{"1: 0=none"}), Fetch(store, t).rows) << indexed;
+  }
+}
+
+/* A path predicate at a list node that no target of the record in hand has:
+ * the list is empty, whatever the operand. */
+TEST_F(ModelNested, APathThroughAListTheTargetLacksHasNoValue) {
+  Make(kPage, "pg", Node().Set("title", Text("g")));
+  Node a = Post("a", 1, nullptr);
+  a.Set("about", Ref("pg"));
+  Make(kPost, "a", a);
+  Node b = Post("b", 2, nullptr);
+  b.Set("about", Ref("a"));
+  Make(kPost, "b", b);
+  Tree t;
+  Q & q = t.q;
+  t.Base(kPost);                                              /* 0 */
+  t.Follow(0, "about", {t.T(kPost), t.T(kPage)});             /* 1 */
+  t.Items(1, "tags", false);                                  /* 2 */
+  t.nodes[1].require = q.Op(GDEFSTOR_QUERY_OR,
+      {t.Eq(t.Ent(2, GDEFSTOR_QUERY_AS_TEXT), "zz"), t.Eq(t.Kind(2), "zz"),
+          q.Cmp(GDEFSTOR_QUERY_EQ, t.Meta(2, GDEFSTOR_META_PUBLISHED),
+              q.Values({Int(GDEFSTOR_FIELD_BOOLEAN, 1)})),
+          t.Eq(t.Kind(1), kPage)});
+  t.Col(t.Ent(0));
+  t.Col(t.Ent(1));
+  Out out = Fetch(store, t);
+  EXPECT_EQ(GDEFSTOR_OK, out.rc);
+  EXPECT_EQ((Rows{"1: 0=a 1=pg", "2: 0=b"}), out.rows);
+}
+
+/* REVERSE through a repeating group, shared or per language. */
+class ModelNestedReverse : public ModelNested {
+ protected:
+  void SetUp() override {
+    ModelNested::SetUp();
+    for (const char * type : {"nq.deck", "nq.sheet"}) {
+      ASSERT_EQ(GDEFSTOR_OK, Declare(type,
+          {G("slides", M, {F("by", GDEFSTOR_FIELD_REFERENCE)}),
+              G("notes", M | PL, {F("by", GDEFSTOR_FIELD_REFERENCE)})}));
+    }
+    User("u1", "ann");
+    User("u2", "bob");
+  }
+  static Node Of(const char * list, std::vector<const char *> users) {
+    Node n;
+    for (const char * u : users) {
+      Node item;
+      item.Set("by", Ref(u));
+      n.Add(list, item);
+    }
+    return n;
+  }
+  Rows Under(const std::string & field, std::vector<const char *> types,
+      const char * lang = "en") {
+    Tree t;
+    t.lang = lang;
+    t.Base(kUser);
+    std::vector<GDEFSTOR_NestedTarget> targets;
+    for (const char * type : types) {
+      targets.push_back(t.T(type));
+    }
+    t.Reverse(0, field, targets);
+    t.Col(t.Ent(1));
+    return Fetch(store, t).rows;
+  }
+};
+
+TEST_F(ModelNestedReverse, EveryItemOfARepeatingGroupIsRead) {
+  Make("nq.deck", "d1", Of("slides", {"u2", "u1"}));
+  /* Both orders, so no one value an engine picks of an item's answers. */
+  Make("nq.sheet", "s1", Of("slides", {"u1", "u2", "u2"}));
+  Make("nq.deck", "d2", Of("slides", {"u2"}));
+  EXPECT_EQ((Rows{"1:", "1 1.1/2: 0=d1", "1 1.2/2: 0=s1", "2:",
+                "2 1.1/3: 0=d1", "2 1.2/3: 0=s1", "2 1.3/3: 0=d2"}),
+      Under("slides.by", {"nq.deck", "nq.sheet"}));
+  EXPECT_EQ((Rows{"1:", "1 1.1/1: 0=d1", "2:", "2 1.1/2: 0=d1",
+                "2 1.2/2: 0=d2"}),
+      Under("slides.by", {"nq.deck"}));
+}
+
+/* A predicate reads the records of several types at once: every item of each
+ * counts there too. */
+TEST_F(ModelNestedReverse, APredicateReadsEveryItemOfEveryType) {
+  User("u3", "cat");
+  Make("nq.sheet", "s1", Of("slides", {"u1", "u2"}));
+  Tree t;
+  t.Base(kUser);                                                /* 0 */
+  t.Reverse(0, "slides.by", {t.T("nq.deck"), t.T("nq.sheet")}); /* 1 */
+  t.nodes[0].require = t.Eq(t.Kind(1), "nq.sheet");
+  t.Col(t.Ent(0));
+  /* The one sheet is listed under both; no third user. */
+  EXPECT_EQ((Rows{"1: 0=u1", "1 1.1/1:", "2: 0=u2", "2 1.1/1:"}),
+      Fetch(store, t).rows);
+}
+
+TEST_F(ModelNestedReverse, APerLanguageListIsTheOneChosen) {
+  Node en = Of("notes", {"u2"});
+  Node fr = Of("notes", {"u1"});
+  ASSERT_EQ(GDEFSTOR_OK, Create("nq.deck", "d3"));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("d3", 0, {{"en", &en}, {"fr", &fr}}));
+  Make("nq.sheet", "s3", Of("notes", {"u1"}));
+  EXPECT_EQ((Rows{"1:", "1 1.1/1: 0=s3", "2:", "2 1.1/1: 0=d3"}),
+      Under("notes.by", {"nq.deck", "nq.sheet"}));
+  EXPECT_EQ((Rows{"1:", "1 1.1/2: 0=d3", "1 1.2/2: 0=s3", "2:"}),
+      Under("notes.by", {"nq.deck", "nq.sheet"}, "fr"));
+  EXPECT_EQ((Rows{"1:", "2:", "2 1.1/1: 0=d3"}),
+      Under("notes.by", {"nq.deck"}));
+  EXPECT_EQ((Rows{"1:", "1 1.1/1: 0=d3", "2:"}),
+      Under("notes.by", {"nq.deck"}, "fr"));
+}
+
 /* The record is published. */
 inline const GDEFSTOR_QueryNode * Published(Q & q) {
   return q.Cmp(GDEFSTOR_QUERY_EQ, q.Meta(GDEFSTOR_META_PUBLISHED),

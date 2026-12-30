@@ -208,8 +208,7 @@
  * Everything else the rules above do not allow (a forward parent, an operand
  * above its scope, a sort through a list, an unknown type, a field no target
  * has, a personal field compared or sorted, a member set on a node it does not
- * apply to) is ::GDEFSTOR_ERR_INVALID. A backend that does not serve the call
- * is ::GDEFSTOR_ERR_UNSUPPORTED.
+ * apply to) is ::GDEFSTOR_ERR_INVALID. Every backend serves the call.
  */
 
 #ifndef GHOTI_IO_GDEFSTOR_NESTED_QUERY_H
@@ -348,8 +347,8 @@ typedef struct GDEFSTOR_NestedValue {
  * @brief Run a nested query over the last commit.
  *
  * @return ::GDEFSTOR_OK; ::GDEFSTOR_ERR_INVALID, ::GDEFSTOR_ERR_LIMIT,
- *   ::GDEFSTOR_ERR_BUDGET, ::GDEFSTOR_ERR_UNSUPPORTED (the backend does not
- *   serve it, or a blind node without the blind table), ::GDEFSTOR_ERR_OOM, or
+ *   ::GDEFSTOR_ERR_BUDGET, ::GDEFSTOR_ERR_UNSUPPORTED (a blind node without
+ *   the blind table), ::GDEFSTOR_ERR_OOM, or
  *   a backend's error. On any error @p out_result is left alone.
  */
 GDEFSTOR_API GDEFSTOR_Result gdefstor_nested_query(GDEFSTOR_Store * store,
