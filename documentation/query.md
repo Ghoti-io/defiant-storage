@@ -131,6 +131,15 @@ The query sees the last commit and checks no permission: the caller of the
 port is the trusted layer, and a caller that serves a visitor puts the
 visitor's access filter into the tree.
 
+**Saved language copies.** A backend may keep, for a fallback chain, the
+value each translatable indexed field shows (model.md), and use it to filter
+and sort through an index. It reads one only for comparisons of such a field
+with constants and for a sort key on such a field of the record sorted;
+columns, comparisons of two fields, tests for no value, source operands,
+access rules, field conditions, test columns and trims are answered from the
+current tables. A query never says whether a copy is used, and the answer
+does not depend on it.
+
 A backend answers through `GDEFSTOR_ModelBackend::query`, handed the checked
 query and the declaration of every type it names, and must give the answer
 `gdefstor_model_scan()` gives: the same entities, in the same order, with

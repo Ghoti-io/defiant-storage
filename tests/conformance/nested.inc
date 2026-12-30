@@ -1512,5 +1512,6 @@ TEST_F(ModelNested, APathIsReadInTheTargetTypeThatHasIt) {
 }
 
 #include "nested_sweep.inc"
+#include "copies_query.inc"
 
 } /* namespace nested */

@@ -274,6 +274,56 @@ not this; they stay deferred.
   translatable field is absent in a language that has not translated it, so
   that a tree can be saved back as it was read.
 
+## Saved language copies
+
+A query that filters or sorts by a translatable field resolves the fallback
+order for every record it looks at, which no index serves. A **saved language
+copy** is that resolution kept: for one fallback chain, the value the chain
+shows, one row for each shared item of each record, indexed like a current
+table. It is derived data. A query gives the same answer with it and without,
+so it only changes how fast the answer comes, and everything about it can be
+dropped and made again.
+
+- **What is copied.** A field that is translatable and indexed, not personal
+  and not retired. A personal value is never in a copy, so erasing a subject
+  changes none.
+- **Which chains.** The caller says which chains the tenant wants,
+  `gdefstor_copies_set()`, at most 64; none turns copies off. For each type
+  with a copied field, each wanted chain is reduced to its **effective
+  chain**: the tags some record of the type has a translation or its source
+  in, without repeats, with the trailing tags that no record has a
+  translation in cut off. A chain that reduces to nothing shows every
+  record's source, which the current tables already hold, so no copy is made.
+  A chain such as `fr-CA,fr` needs no `fr-CA` in its copy until something is
+  written in `fr-CA`. `gdefstor_model_copy_chain()` is the reduction.
+- **A copy's name** is its type and effective chain. Each also has a number,
+  never given out twice, which its rows are keyed by: a copy made again is a
+  new number, so no row of the old one can be read for it.
+- **Saves keep them.** A write that changes a value replaces the record's
+  rows of every copy of its type, ready or pending, in the same transaction:
+  a save, a revert, an applied draft, the removal of a language. A change of
+  state writes none. A language saved for the first time adds the copies it
+  makes wanted, pending, in that commit.
+- **Building.** A copy wanted over records already saved starts **pending**.
+  `gdefstor_copies_build()` does one batch in a write of its own: it purges
+  rows of copies no longer wanted, or else composes the next records of one
+  pending copy, deleted records included, and marks it ready when none
+  remain. No library runs a loop: the host calls it until nothing remains. A
+  save during a build is right whichever side of the build's position the
+  record is on, since the save writes the pending copy too.
+- **Declarations.** A field newly indexed or translatable, or retired,
+  changes the columns a copy holds, so the type's copies are made again under
+  new numbers, pending. `gdefstor_model_rebuild()` does the same for every
+  type. A snapshot holds no copy and no wanted chain: an import records the
+  languages its records are written in and wants nothing until the caller
+  says so.
+- **Reading.** A backend's query may use a ready copy whose chain is exactly
+  the effective chain of the query's order, in the same snapshot as the rows
+  it reads. A pending copy is never read. The reference scan reads none.
+
+`gdefstor_copies_state()` lists the copies and whether each is ready, and
+`gdefstor_model_dump()` with `GDEFSTOR_MODEL_COPIES` writes their rows.
+
 ## Required values
 
 A field declared required (`GDEFSTOR_FIELD_REQUIRED`) is a rule of published
@@ -617,6 +667,13 @@ value above 0 (kind 1 a counter, kind 2 an outbox stream's last sequence; a
 counter's floor is not listed, so an aborted write leaves the dump as it was)
 and every outbox row `O`, parked or not;
 `GDEFSTOR_MODEL_CURRENT` dumps `E` and the current `I` rows.
+`GDEFSTOR_MODEL_COPIES` dumps the saved language copies, each named by its
+chain and never by its number:
+
+```
+CP <type> <chain> <ready> <last record row built, 0 once ready>
+CR <type> <chain> <row> <group> <item> <n> <value>...
+```
 
 ## Formats
 
@@ -716,7 +773,11 @@ counters, all or nothing), reads of history and of items as of a revision or
 current, drafts, `query`, `rebuild` and `dump`, and the three reads a write is
 checked with (`type_list`, `reference_values` and `draft_list`), which take the
 writing transaction so that they see its writes and, on an engine that detects
-conflicts, take part in the detection. The rules a backend keeps are
+conflicts, take part in the detection. Saved language copies are an optional
+family of nine members, set all together or not at all: a backend only stores
+them, and the port decides which copies there are and what each row holds. A
+store whose backend has none answers `GDEFSTOR_ERR_UNSUPPORTED` to the copy
+functions. The rules a backend keeps are
 in that header: truth is append-only and `valid_to` is set once; current
 tables are derived and rebuild to the same; a read with no transaction sees
 the last commit. `query` must answer exactly as `gdefstor_model_scan()`, the

@@ -579,4 +579,114 @@ plant nested-budget-unchecked src/model_nested.c testModel \
   '  if (x->q->row_budget != 0 && out->count >= x->q->row_budget) {' \
   '  if (0) {'
 
+# A revert changes values and leaves the saved language copies as they were.
+plant copy-not-kept-on-revert src/model.c testModel \
+  'ModelCopies.RevertRemovalAndDraftReplaceTheRowsAndAnAbortNone' \
+  '  if (rc == GDEFSTOR_OK && gdefstor_model_has_copies(write->store)) {
+    /* The copies, in the value'\''s own transaction. */' \
+  '  if (rc == GDEFSTOR_OK && gdefstor_model_has_copies(write->store) &&
+      !s->revert) {
+    /* The copies, in the value'\''s own transaction. */'
+
+# A save keeps only the ready copies, so one being built misses it.
+plant copy-kept-only-when-ready src/copies.c testModel \
+  'ModelCopies.ASaveDuringABuildIsRightBeforeAndPastTheCursor' \
+  '    if (!c->dropped) {
+      wants[n].number = c->number;' \
+  '    if (!c->dropped && c->ready) {
+      wants[n].number = c->number;'
+
+# A copy takes a number another had.
+plant copy-number-reused src/copies.c testModel \
+  'ModelCopies.AParentAddedIsANewCopyAndTheOldIsPurged' \
+  '    rc = store->model.copy_number(store->model.copy_ctx, txn, &c.number);' \
+  '    rc = store->model.copy_number(store->model.copy_ctx, txn, &c.number);
+    c.number = 1;'
+
+# A language records are only written in falls out of the effective chain,
+# so the fallback to it no longer stops there.
+plant copy-chain-drops-source src/copies.c testModel \
+  'ModelCopies.ASourceLaterInTheChainStopsTheOrder' \
+  '        used = used || tags[k].translated || tags[k].source;' \
+  '        used = used || tags[k].translated;'
+
+# A source language counted as translated, so a copy is kept for it alone.
+plant copy-chain-source-is-translated src/copies.c testModel \
+  'ModelCopies.ALanguageNoRecordIsWrittenInBuildsNothing ModelCopies.AfterEveryStepEveryCopyHoldsWhatTheTreesShow' \
+  '        translated = translated || tags[k].translated;' \
+  '        translated = translated || tags[k].translated || tags[k].source;'
+
+# A type with no copied field records no language, so a field indexed later
+# finds none.
+plant copy-tags-only-when-copied src/copies.c testModel \
+  'ModelCopies.TranslationsSavedBeforeAnyCopyAreNotForgotten' \
+  '  rc = note_tag(store, txn, type, &cat, source, source_len, 0, 1);' \
+  '  {
+    size_t f;
+    int any = 0;
+    for (f = 0; f < type->n; f++) {
+      any |= gdefstor_model_copied(&type->f[f]);
+    }
+    if (!any) {
+      cat_release(&cat);
+      return GDEFSTOR_OK;
+    }
+  }
+  rc = note_tag(store, txn, type, &cat, source, source_len, 0, 1);'
+
+# An import records no language.
+plant copy-tags-lost-on-import src/model_snapshot.c testModel \
+  'ModelCopies.AnImportWantsNothingAndKnowsItsLanguages' \
+  '    rc = import_copy_languages(store, txn, m);' \
+  '    rc = 0 ? import_copy_languages(store, txn, m) : GDEFSTOR_OK;'
+
+# A build passes over deleted records, which undeleting brings back.
+plant copy-build-skips-deleted src/copies.c testModel \
+  'ModelCopies.ADeletedRecordIsBuiltAndUndeleteFindsIt' \
+  '  r = &l->v[l->n];
+  if (e->source_language_len > sizeof r->source ||' \
+  '  if (e->deleted) {
+    return GDEFSTOR_OK;
+  }
+  r = &l->v[l->n];
+  if (e->source_language_len > sizeof r->source ||'
+
+# An item with no copied value has no row.
+plant copy-row-left-out src/model_query.c testModel \
+  'ModelCopies.ARecordWithNoCopiedValueHasItsRows' \
+  '    r = &out->v[out->n++];
+    r->number = number;' \
+  '    {
+      int any = 0;
+      for (c = 0; c < it->nvals; c++) {
+        any |= it->vals[c].type != 0;
+      }
+      if (!any) {
+        continue;
+      }
+    }
+    r = &out->v[out->n++];
+    r->number = number;'
+
+# A copy whose columns are no longer the type's copied fields is kept.
+plant copy-kept-over-new-columns src/copies.c testModel \
+  'ModelCopies.AFieldNewlyIndexedMakesNewPendingCopies' \
+  '          tag_is(fields == NULL ? "" : fields, fields_len, c->fields.p,
+              c->fields.len)) {' \
+  '          1) {'
+
+# A copy wanted as it is, made again under a new number.
+plant copy-renumbered-unchanged src/copies.c testModel \
+  'ModelCopies.AfterEveryStepEveryCopyHoldsWhatTheTreesShow' \
+  '    if (k < want.n) {
+      /* There already: not to be added. */' \
+  '    if (k < want.n && 0) {
+      /* There already: not to be added. */'
+
+# A copy is ready with a record still to build.
+plant copy-ready-early src/copies.c testModel \
+  'ModelCopies.ASaveDuringABuildIsRightBeforeAndPastTheCursor' \
+  '    c->ready = records.n <= max;' \
+  '    c->ready = records.n <= max + 1;'
+
 plant_finish
