@@ -14,10 +14,15 @@
  */
 
 const char * const kCq = "cq.page";
+/* A second type with copied fields, translated into other languages than the
+ * first, and a relation between the two with a copied field of its own. */
+const char * const kCqTopic = "cq.topic";
+const char * const kCqRel = "cq.rel";
 
 class ModelCopiesQuery : public ModelCopies {
  protected:
   size_t nonempty = 0;
+  size_t related_nonempty[5] = {0, 0, 0, 0, 0};
 
   void SetUp() override {
     ModelCopies::SetUp();
@@ -28,8 +33,62 @@ class ModelCopiesQuery : public ModelCopies {
             F("rank", GDEFSTOR_FIELD_INTEGER, it),
             F("labels", GDEFSTOR_FIELD_TEXT, GDEFSTOR_FIELD_MULTIPLE | it),
             F("note", GDEFSTOR_FIELD_TEXT, t),
-            F("code", GDEFSTOR_FIELD_TEXT, GDEFSTOR_FIELD_INDEXED)}));
+            F("code", GDEFSTOR_FIELD_TEXT, GDEFSTOR_FIELD_INDEXED),
+            F("topic", GDEFSTOR_FIELD_REFERENCE, 0)}));
+    ASSERT_EQ(GDEFSTOR_OK, Declare(kCqTopic,
+        {F("label", GDEFSTOR_FIELD_TEXT, it),
+            F("weight", GDEFSTOR_FIELD_INTEGER, it)}));
+    ASSERT_EQ(GDEFSTOR_OK, Declare(kCqRel,
+        {F("c0", GDEFSTOR_FIELD_REFERENCE, 0),
+            F("c1", GDEFSTOR_FIELD_REFERENCE, 0),
+            F("mark", GDEFSTOR_FIELD_TEXT, it)}));
+    Topics();
     Data();
+    Relations();
+  }
+
+  void Save(const char * type, const std::string & id, const std::string & tag,
+      const Node & n) {
+    ASSERT_EQ(GDEFSTOR_OK, Create(type, id));
+    ASSERT_EQ(GDEFSTOR_OK, SaveLangs(id, 0, {{tag, &n}}));
+  }
+
+  void Say(const std::string & id, const std::string & tag,
+      const char * field, const char * value) {
+    Node t;
+    t.Set(field, Text(value));
+    ASSERT_EQ(GDEFSTOR_OK, SaveLangs(id, Head(id), {{tag, &t}}));
+  }
+
+  /* "de" is a language no page is written in, so a chain reduces to one
+   * thing for a topic and to another for a page. */
+  void Topics() {
+    static const char * const kLabel[] = {"apple", "banana", "cherry", "date"};
+    for (int i = 0; i < 4; i++) {
+      std::string pid = "t" + std::to_string(i);
+      Node n;
+      n.Set("label", Text(kLabel[i]));
+      n.Set("weight", Integer(i));
+      Save(kCqTopic, pid, "en", n);
+    }
+    Say("t0", "fr", "label", "cherry");
+    Say("t0", "de", "label", "banana");
+    Say("t1", "de", "label", "apple");
+    Say("t3", "fr-CA", "label", "apple");
+  }
+
+  void Relations() {
+    for (int i = 0; i < 12; i++) {
+      std::string pid = "r" + std::to_string(i);
+      Node n;
+      n.Set("c0", Ref(("c" + std::to_string(i)).c_str()));
+      n.Set("c1", Ref(("t" + std::to_string((i + 1) % 4)).c_str()));
+      n.Set("mark", Text(i % 2 == 0 ? "on" : "off"));
+      Save(kCqRel, pid, "en", n);
+      if (i % 3 == 0) {
+        Say(pid, "fr", "mark", i % 2 == 0 ? "off" : "on");
+      }
+    }
   }
 
   /* Records with every value, with none of the copied ones, in two sources,
@@ -52,6 +111,9 @@ class ModelCopiesQuery : public ModelCopies {
         n.Set("note", Text("note"));
       }
       n.Set("code", Text(i % 3 == 0 ? "hide" : "show"));
+      if (i % 6 != 5) {
+        n.Set("topic", Ref(("t" + std::to_string(i % 4)).c_str()));
+      }
       /* What Translated() reads the labels' item ids from. */
       pages[pid].source = source;
       ASSERT_EQ(GDEFSTOR_OK, Create(kCq, pid));
@@ -145,8 +207,77 @@ class ModelCopiesQuery : public ModelCopies {
         }
       }
       Nested(order, &out);
+      Related(order, &out);
     }
     return out;
+  }
+
+  /* Every shape that reads the second type beside the first: a forward link
+   * with a `where` on the far record, optional and required; a link through
+   * the relation with `link_where`; a reverse link; and an EXISTS. */
+  void Related(const char * order, std::vector<std::string> * out) {
+    for (const char * label : {"apple", "banana", "cherry"}) {
+      for (int form = 0; form < 5; form++) {
+        for (int paged = 0; paged < 4; paged++) {
+          Tree t;
+          const bool desc = (paged & 1) != 0;
+          const GDEFSTOR_QueryNode * on_topic =
+              t.Eq(t.q.Field("label"), label);
+          if (form == 3) {
+            t.Base(kCqTopic, on_topic);
+            size_t pages_of = t.Reverse(0, "topic", {t.T(kCq,
+                t.Eq(t.q.Field("title"), "apple"))});
+            t.Col(t.Ent(0));
+            t.Col(t.F(0, "label"));
+            t.Col(t.Ent(pages_of));
+            t.Col(t.F(pages_of, "title"));
+            t.Sort(0, {{t.F(0, "label"), desc}});
+          } else if (form == 4) {
+            /* Some topic is this page's and has the label. */
+            GDEFSTOR_QueryOperand topic = t.q.Field("topic", true);
+            const GDEFSTOR_QueryNode * exists = t.q.Op(GDEFSTOR_QUERY_EXISTS,
+                {t.q.Op(GDEFSTOR_QUERY_AND,
+                    {on_topic,
+                        t.q.Cmp(GDEFSTOR_QUERY_EQ, t.q.Entity(), topic)})},
+                kCqTopic);
+            t.Base(kCq, exists);
+            t.Col(t.Ent(0));
+            t.Col(t.F(0, "title"));
+            t.Sort(0, {{t.F(0, "title"), desc}});
+          } else {
+            t.Base(kCq);
+            size_t far;
+            if (form == 2) {
+              far = t.Link(0, kCqRel, "c0", "c1", {t.T(kCqTopic, on_topic)},
+                  t.Eq(t.q.Field("mark"), "on"));
+            } else {
+              far = t.Follow(0, "topic", {t.T(kCqTopic, on_topic)});
+              t.nodes[far].required = form == 1;
+            }
+            t.Col(t.Ent(0));
+            t.Col(t.F(0, "title"));
+            t.Col(t.Ent(far));
+            t.Col(t.F(far, "label"));
+            t.Sort(0, {{t.F(0, "title"), desc}});
+          }
+          t.skip = (paged & 2) != 0;
+          t.offset = paged == 3 ? 2 : 0;
+          t.limit = 6;
+          t.lang = order;
+          Out o = Fetch(store, t);
+          std::string s = std::string(order) + " related " + label + " f" +
+              std::to_string(form) + " g" + std::to_string(paged) + ": rc=" +
+              std::to_string(o.rc) + " total=" + std::to_string(o.total);
+          for (const std::string & r : o.rows) {
+            s += " | " + r;
+          }
+          out->push_back(s);
+          nonempty += !o.rows.empty();
+          related_nonempty[form] += !o.rows.empty();
+          EXPECT_EQ(GDEFSTOR_OK, o.rc) << s;
+        }
+      }
+    }
   }
 
   /* The nested forms: a `where`, a `require`, a field condition, a test
@@ -225,7 +356,11 @@ TEST_F(ModelCopiesQuery, EveryCopyStateAnswersAlike) {
         static_cast<int>(GDEFSTOR_ERR_INVALID)) + " ")) << a;
   }
   ASSERT_LT(off.size() / 2, nonempty);
-  ASSERT_EQ(GDEFSTOR_OK, Want({"fr-CA,fr", "fr", "fr-CA", "fr,fr-CA"}));
+  for (size_t form = 0; form < 5; form++) {
+    ASSERT_LT(0u, related_nonempty[form]) << form;
+  }
+  ASSERT_EQ(GDEFSTOR_OK,
+      Want({"fr-CA,fr", "fr", "fr-CA", "fr,fr-CA", "de,fr", "de"}));
   Same(off, "pending");
   int remaining = 0;
   ASSERT_EQ(GDEFSTOR_OK, Build1(5, &remaining));

@@ -1761,6 +1761,85 @@ TEST_F(ModelBackendStamp, AnEmptyRecordStampIsCorrupt) {
 
 #include "nested.inc"
 
+/* ---- a backend that keeps no saved language copies ----------------------- */
+
+namespace model_conformance {
+namespace {
+
+void WithoutCopies(GDEFSTOR_ModelBackend * mb) {
+  mb->copy_ctx = nullptr;
+  mb->copy_load = nullptr;
+  mb->copy_want = nullptr;
+  mb->copy_tag = nullptr;
+  mb->copy_number = nullptr;
+  mb->copy_put = nullptr;
+  mb->copy_remove = nullptr;
+  mb->copy_records = nullptr;
+  mb->copy_write = nullptr;
+  mb->copy_purge = nullptr;
+}
+
+class ModelNoCopies : public ModelLanguage {
+ protected:
+  void SetUp() override {
+    ::ModelBackendHook = WithoutCopies;
+    ModelLanguage::SetUp();
+    ::ModelBackendHook = nullptr;
+  }
+};
+
+/* The copy calls are refused as unsupported, and a declaration, saves with a
+ * translation and a rebuild go on as they would. */
+TEST_F(ModelNoCopies, EverythingButTheCopiesWorks) {
+  const char * const kPlain = "nc.page";
+  ASSERT_EQ(GDEFSTOR_OK, Declare(kPlain, {F("title", GDEFSTOR_FIELD_TEXT,
+      GDEFSTOR_FIELD_INDEXED | GDEFSTOR_FIELD_TRANSLATABLE)}));
+  ASSERT_EQ(GDEFSTOR_OK, Create(kPlain, "p1"));
+  Node en;
+  en.Set("title", Text("Car"));
+  Node fr;
+  fr.Set("title", Text("Voiture"));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("p1", 0, {{"en", &en}}));
+  ASSERT_EQ(GDEFSTOR_OK, SaveLangs("p1", Head("p1"), {{"fr", &fr}}));
+  ASSERT_EQ(GDEFSTOR_OK, InWrite([](GDEFSTOR_Write * w) {
+    return gdefstor_model_rebuild(w);
+  }));
+  EXPECT_EQ(GDEFSTOR_ERR_UNSUPPORTED, InWrite([](GDEFSTOR_Write * w) {
+    return gdefstor_copies_set(w, nullptr, 0);
+  }));
+  GDEFSTOR_CopyList * list = nullptr;
+  EXPECT_EQ(GDEFSTOR_ERR_UNSUPPORTED,
+      gdefstor_copies_get(store, kTenant, 2, &list));
+  EXPECT_EQ(GDEFSTOR_ERR_UNSUPPORTED,
+      gdefstor_copies_state(store, kTenant, 2, &list));
+  int remaining = 0;
+  EXPECT_EQ(GDEFSTOR_ERR_UNSUPPORTED,
+      gdefstor_copies_build(store, kTenant, 2, 10, &remaining));
+  uint8_t * text = nullptr;
+  size_t len = 0;
+  EXPECT_EQ(GDEFSTOR_ERR_UNSUPPORTED, gdefstor_model_dump(store, kTenant, 2,
+      GDEFSTOR_MODEL_COPIES, &text, &len));
+}
+
+} /* namespace */
+} /* namespace model_conformance */
+
+/* A backend with some of the copy members and not all is refused. */
+TEST(ModelPort, ABackendWithPartOfTheCopyFamilyIsRefused) {
+  GDEFSTOR_ModelBackend mb;
+  ScratchBackend(nullptr, &mb);
+  GDEFSTOR_Store * store = nullptr;
+  GDEFSTOR_ModelBackend part = mb;
+  part.copy_purge = nullptr;
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, gdefstor_store_open(&part, nullptr, nullptr,
+      &store));
+  part = mb;
+  part.copy_load = nullptr;
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, gdefstor_store_open(&part, nullptr, nullptr,
+      &store));
+  mb.destroy(mb.ctx);
+}
+
 /* ---- a backend whose nested rows are wrong ------------------------------- */
 
 namespace nested {

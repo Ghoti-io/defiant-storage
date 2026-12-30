@@ -535,6 +535,27 @@ TEST_F(ModelCopies, CopiesTurnedOffAreNotListedAndTheirRowsArePurged) {
   Check("off");
 }
 
+/* A record has several rows in a copy (a multiple field's items), and a batch
+ * counts records, not rows. */
+TEST_F(ModelCopies, APurgeInSmallBatchesFinishes) {
+  for (int i = 0; i < 7; i++) {
+    std::string pid = "p" + std::to_string(i);
+    Page(pid, "en", "One", i, {"a", "b", "c"});
+    Translate(pid, "fr", "Un");
+  }
+  ASSERT_EQ(GDEFSTOR_OK, Want({"fr"}));
+  BuildAll();
+  ASSERT_EQ(GDEFSTOR_OK, Want({}));
+  int remaining = 1;
+  int calls = 0;
+  while (remaining != 0 && calls < 100) {
+    ASSERT_EQ(GDEFSTOR_OK, Build1(2, &remaining));
+    calls++;
+  }
+  EXPECT_EQ(4, calls);
+  Check("purged");
+}
+
 TEST_F(ModelCopies, OffAndOnAgainBeforeThePurgeReadsNoOldRow) {
   Page("p1", "en", "One");
   Translate("p1", "fr", "Un");
