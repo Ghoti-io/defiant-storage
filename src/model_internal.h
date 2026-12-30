@@ -117,6 +117,9 @@ struct GDEFSTOR_Type {
   uint32_t next_id;
   uint32_t next_group;
   uint32_t root_columns;
+  /* The indexes over two fields, by field id, sorted by (first, second). */
+  uint32_t idx[GDEFSTOR_TYPE_MAX_INDEXES][2];
+  size_t nidx;
   /* Derived on parse. */
   size_t * group_owner;   /* [group]: the field whose items it holds; root: NONE */
   uint32_t * group_ncols; /* [group]: its columns */

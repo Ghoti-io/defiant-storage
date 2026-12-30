@@ -358,6 +358,12 @@ class ModelNested : public ModelLanguage {
         {F("c0", GDEFSTOR_FIELD_TEXT), F("c1", GDEFSTOR_FIELD_TEXT)}));
   }
 
+  void IndexMember() {
+    ASSERT_EQ(GDEFSTOR_OK, Declare(kMember,
+        {F("c0", GDEFSTOR_FIELD_TEXT), F("c1", GDEFSTOR_FIELD_TEXT)},
+        {{"c0", "c1"}}));
+  }
+
   void Make(const char * type, const std::string & id, const Node & n,
       const char * creator = "u1") {
     ASSERT_EQ(GDEFSTOR_OK, Create(type, id, creator));
@@ -754,32 +760,38 @@ TEST_F(ModelNested, MembershipHoldsAlikeAtEveryDepth) {
   Row(kMember, "m1", Text("pr1"));        /* no c1 */
   Row(kMember, "m2", Text("pr2"), "b");
   Row(kMember, "m3", Text("pr3"), "a");
-  Tree probe;
-  auto visible = [&](const char * principal) {
+  /* Twice: an index over the row's two columns, declared over the rows that
+   * are there, changes how a backend asks and not what it answers. */
+  for (const bool indexed : {false, true}) {
+    if (indexed) {
+      IndexMember();
+    }
+    auto visible = [&](const char * principal) {
+      Tree t;
+      t.Base(kPost, Membership(t, principal));
+      t.Col(t.Ent(0));
+      return Fetch(store, t).rows;
+    };
+    EXPECT_EQ((Rows{"1: 0=none", "2: 0=ref"}), visible("pr1"));
+    EXPECT_EQ((Rows{"1: 0=both"}), visible("pr2"));
+    EXPECT_EQ((Rows{"1: 0=both"}), visible("pr3"));
+    EXPECT_EQ(Rows{}, visible("pr9"));
+    /* The same rule on a list target and on a target a filter path reaches. */
     Tree t;
-    t.Base(kPost, Membership(t, principal));
-    t.Col(t.Ent(0));
-    return Fetch(store, t).rows;
-  };
-  EXPECT_EQ((Rows{"1: 0=none", "2: 0=ref"}), visible("pr1"));
-  EXPECT_EQ((Rows{"1: 0=both"}), visible("pr2"));
-  EXPECT_EQ((Rows{"1: 0=both"}), visible("pr3"));
-  EXPECT_EQ(Rows{}, visible("pr9"));
-  /* The same rule on a list target and on a target a filter path reaches. */
-  Tree t;
-  t.Base(kUser);
-  t.Reverse(0, "author", {t.T(kPost, Membership(t, "pr1"))});
-  t.Follow(1, "about", {t.T(kPost, Membership(t, "pr1"))});
-  t.Col(t.Ent(1));
-  t.Col(t.Ent(2));
-  EXPECT_EQ((Rows{"1:", "1 1.1/2: 0=none", "1 1.2/2: 0=ref"}),
-      Fetch(store, t).rows);
-  Tree f;
-  f.Base(kPost);
-  f.Follow(0, "about", {f.T(kPost, Membership(f, "pr2"))});
-  f.Col(f.Ent(0));
-  f.nodes[0].require = f.Eq(f.Ent(1), "x");
-  EXPECT_EQ(Rows{}, Fetch(store, f).rows);
+    t.Base(kUser);
+    t.Reverse(0, "author", {t.T(kPost, Membership(t, "pr1"))});
+    t.Follow(1, "about", {t.T(kPost, Membership(t, "pr1"))});
+    t.Col(t.Ent(1));
+    t.Col(t.Ent(2));
+    EXPECT_EQ((Rows{"1:", "1 1.1/2: 0=none", "1 1.2/2: 0=ref"}),
+        Fetch(store, t).rows);
+    Tree f;
+    f.Base(kPost);
+    f.Follow(0, "about", {f.T(kPost, Membership(f, "pr2"))});
+    f.Col(f.Ent(0));
+    f.nodes[0].require = f.Eq(f.Ent(1), "x");
+    EXPECT_EQ(Rows{}, Fetch(store, f).rows);
+  }
 }
 
 /* The record is published. */
@@ -1236,42 +1248,47 @@ TEST_F(ModelNested, MembershipAlongAPathReadsEveryInstance) {
   post("a", {"a"});
   Row(kMember, "m1", Text("pr1")); /* no c1 */
   Row(kMember, "m3", Text("pr3"), "a");
-  auto required = [&](const char * principal, bool negated) {
-    Tree t;
-    t.Base(kPost);
-    t.Items(0, "steps", false);
-    t.Col(t.Ent(0));
-    const GDEFSTOR_QueryNode * m = StepMembership(t, principal);
-    t.nodes[0].require = negated ? t.Not(m) : m;
-    return Fetch(store, t).rows;
-  };
-  EXPECT_EQ((Rows{"1: 0=mixed"}), required("pr1", false));
-  EXPECT_EQ((Rows{"1: 0=bare", "2: 0=x", "3: 0=a"}), required("pr1", true));
-  EXPECT_EQ((Rows{"1: 0=mixed", "2: 0=a"}), required("pr3", false));
-  EXPECT_EQ((Rows{"1: 0=bare", "2: 0=x"}), required("pr3", true));
-  auto trimmed = [&](const char * principal, bool negated) {
-    Tree t;
-    t.Base(kPost);
-    t.Items(0, "steps");
-    t.Col(t.Ent(0));
-    t.Col(t.F(1, "steps.text"));
-    const GDEFSTOR_QueryNode * m = StepMembership(t, principal);
-    t.nodes[1].trim = negated ? t.Not(m) : m;
-    return Fetch(store, t).rows;
-  };
-  /* A trimmed list numbers what it keeps: the valueless item of "mixed",
-   * its second, is its first here. */
-  EXPECT_EQ((Rows{"1: 0=bare", "2: 0=mixed", "2 1.1/1:", "3: 0=x", "4: 0=a"}),
-      trimmed("pr1", false));
-  EXPECT_EQ((Rows{"1: 0=bare", "2: 0=mixed", "2 1.1/1: 1=a@en", "3: 0=x",
-                "3 1.1/1: 1=x@en", "4: 0=a", "4 1.1/1: 1=a@en"}),
-      trimmed("pr1", true));
-  EXPECT_EQ((Rows{"1: 0=bare", "2: 0=mixed", "2 1.1/1: 1=a@en", "3: 0=x",
-                "4: 0=a", "4 1.1/1: 1=a@en"}),
-      trimmed("pr3", false));
-  EXPECT_EQ((Rows{"1: 0=bare", "2: 0=mixed", "2 1.1/1:", "3: 0=x",
-                "3 1.1/1: 1=x@en", "4: 0=a"}),
-      trimmed("pr3", true));
+  for (const bool indexed : {false, true}) {
+    if (indexed) {
+      IndexMember();
+    }
+    auto required = [&](const char * principal, bool negated) {
+      Tree t;
+      t.Base(kPost);
+      t.Items(0, "steps", false);
+      t.Col(t.Ent(0));
+      const GDEFSTOR_QueryNode * m = StepMembership(t, principal);
+      t.nodes[0].require = negated ? t.Not(m) : m;
+      return Fetch(store, t).rows;
+    };
+    EXPECT_EQ((Rows{"1: 0=mixed"}), required("pr1", false));
+    EXPECT_EQ((Rows{"1: 0=bare", "2: 0=x", "3: 0=a"}), required("pr1", true));
+    EXPECT_EQ((Rows{"1: 0=mixed", "2: 0=a"}), required("pr3", false));
+    EXPECT_EQ((Rows{"1: 0=bare", "2: 0=x"}), required("pr3", true));
+    auto trimmed = [&](const char * principal, bool negated) {
+      Tree t;
+      t.Base(kPost);
+      t.Items(0, "steps");
+      t.Col(t.Ent(0));
+      t.Col(t.F(1, "steps.text"));
+      const GDEFSTOR_QueryNode * m = StepMembership(t, principal);
+      t.nodes[1].trim = negated ? t.Not(m) : m;
+      return Fetch(store, t).rows;
+    };
+    /* A trimmed list numbers what it keeps: the valueless item of "mixed",
+     * its second, is its first here. */
+    EXPECT_EQ((Rows{"1: 0=bare", "2: 0=mixed", "2 1.1/1:", "3: 0=x", "4: 0=a"}),
+        trimmed("pr1", false));
+    EXPECT_EQ((Rows{"1: 0=bare", "2: 0=mixed", "2 1.1/1: 1=a@en", "3: 0=x",
+                  "3 1.1/1: 1=x@en", "4: 0=a", "4 1.1/1: 1=a@en"}),
+        trimmed("pr1", true));
+    EXPECT_EQ((Rows{"1: 0=bare", "2: 0=mixed", "2 1.1/1: 1=a@en", "3: 0=x",
+                  "4: 0=a", "4 1.1/1: 1=a@en"}),
+        trimmed("pr3", false));
+    EXPECT_EQ((Rows{"1: 0=bare", "2: 0=mixed", "2 1.1/1:", "3: 0=x",
+                  "3 1.1/1: 1=x@en", "4: 0=a"}),
+        trimmed("pr3", true));
+  }
 }
 
 TEST_F(ModelNested, AMatchDoesNotSeeARecordWhoseKeyIsHidden) {

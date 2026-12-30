@@ -360,6 +360,51 @@ class ModelTest : public ::testing::Test {
     });
   }
 
+  /* With indexes over two fields, each a (leading, other) pair of names. */
+  GDEFSTOR_Result Declare(const std::string & type,
+      const std::vector<Field> & fields,
+      const std::vector<std::pair<std::string, std::string>> & indexes) {
+    SpecHolder h(type, fields);
+    std::vector<GDEFSTOR_IndexSpec> v;
+    for (const auto & x : indexes) {
+      v.push_back({x.first.data(), x.first.size(), x.second.data(),
+          x.second.size()});
+    }
+    h.spec.indexes = v.data();
+    h.spec.index_count = v.size();
+    return InWrite([&](GDEFSTOR_Write * w) {
+      return gdefstor_type_declare(w, &h.spec);
+    });
+  }
+
+  /* The indexes of a stored declaration, as "a,b c,d". */
+  std::string Indexes(const std::string & type) {
+    GDEFSTOR_Type * t = nullptr;
+    if (gdefstor_type_get(store, kTenant, 2, type.data(), type.size(), &t) !=
+        GDEFSTOR_OK) {
+      return "?";
+    }
+    std::string out;
+    for (size_t i = 0; i < gdefstor_type_index_count(t); i++) {
+      size_t at[2] = {0, 0};
+      EXPECT_EQ(GDEFSTOR_OK, gdefstor_type_index(t, i, &at[0], &at[1]));
+      for (int k = 0; k < 2; k++) {
+        GDEFSTOR_FieldInfo f;
+        std::memset(&f, 0, sizeof f);
+        f.size = sizeof f;
+        EXPECT_EQ(GDEFSTOR_OK, gdefstor_type_field(t, at[k], &f));
+        out += k == 0 ? (i == 0 ? "" : " ") : ",";
+        out.append(f.name, f.name_len);
+      }
+    }
+    size_t a = 0;
+    size_t b = 0;
+    EXPECT_EQ(GDEFSTOR_ERR_INVALID, gdefstor_type_index(t,
+        gdefstor_type_index_count(t), &a, &b));
+    gdefstor_type_free(t);
+    return out;
+  }
+
   GDEFSTOR_Result Create(const std::string & type, const std::string & pid,
       const char * creator = "u1", int64_t when = 500) {
     return InWrite([&](GDEFSTOR_Write * w) {
@@ -973,6 +1018,55 @@ TEST_F(ModelDeclare, AnIndexedFieldReadsReadyOnceItsDeclarationCommits) {
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, state("site.other", "title", &s));
   EXPECT_EQ(-1, s);
   EXPECT_EQ(GDEFSTOR_ERR_INVALID, state("site.note", "title", nullptr));
+}
+
+TEST_F(ModelDeclare, AnIndexOverTwoFieldsIsPartOfTheDeclaration) {
+  const int T = GDEFSTOR_FIELD_TEXT;
+  const std::vector<Field> fields = {F("a", T, GDEFSTOR_FIELD_INDEXED),
+      F("b", T), F("c", GDEFSTOR_FIELD_INTEGER),
+      F("t", T, GDEFSTOR_FIELD_TRANSLATABLE),
+      F("many", T, GDEFSTOR_FIELD_MULTIPLE),
+      F("secret", T, GDEFSTOR_FIELD_PERSONAL),
+      G("g", 0, {F("in", T)})};
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.pair", fields));
+  EXPECT_EQ("", Indexes("site.pair"));
+  /* Added to a type that holds a record already. */
+  ASSERT_EQ(GDEFSTOR_OK, Create("site.pair", "p1"));
+  Node n;
+  n.Set("a", Text("x"));
+  n.Set("b", Text("y"));
+  GDEFSTOR_Tree * tree = Build(n);
+  ASSERT_EQ(GDEFSTOR_OK, Save("p1", 0, tree));
+  gdefstor_tree_free(tree);
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.pair", fields, {{"b", "a"}, {"a", "c"}}));
+  const std::string both = Indexes("site.pair");
+  EXPECT_EQ("a,c b,a", both);
+  /* The same set in another order is the same declaration. */
+  std::string before = Dump(GDEFSTOR_MODEL_TRUTH);
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.pair", fields, {{"a", "c"}, {"b", "a"}}));
+  EXPECT_EQ(before, Dump(GDEFSTOR_MODEL_TRUTH));
+  /* What the spec names is what is stored; a translatable field may lead. */
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.pair", fields, {{"t", "b"}}));
+  EXPECT_EQ("t,b", Indexes("site.pair"));
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.pair", fields));
+  EXPECT_EQ("", Indexes("site.pair"));
+  /* Refused: and nothing is changed. */
+  ASSERT_EQ(GDEFSTOR_OK, Declare("site.pair", fields, {{"a", "b"}}));
+  const std::vector<std::vector<std::pair<std::string, std::string>>> bad = {
+      {{"a", "a"}}, {{"a", "nope"}}, {{"nope", "a"}}, {{"a", "many"}},
+      {{"secret", "a"}}, {{"a", "g"}}, {{"a", "g.in"}}, {{"a", "in"}},
+      {{"a", "c"}, {"c", "a"}}, {{"a", "c"}, {"a", "c"}}};
+  for (size_t i = 0; i < bad.size(); i++) {
+    EXPECT_EQ(GDEFSTOR_ERR_INVALID, Declare("site.pair", fields, bad[i]))
+        << i;
+  }
+  EXPECT_EQ(GDEFSTOR_ERR_LIMIT, Declare("site.pair", fields,
+      std::vector<std::pair<std::string, std::string>>(
+          GDEFSTOR_TYPE_MAX_INDEXES + 1, {"a", "b"})));
+  EXPECT_EQ("a,b", Indexes("site.pair"));
+  /* A field the spec leaves out is retired, and no index can name it. */
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID,
+      Declare("site.pair", {F("a", T, GDEFSTOR_FIELD_INDEXED)}, {{"a", "b"}}));
 }
 
 TEST_F(ModelDeclare, AnEqualSpecWritesNothing) {

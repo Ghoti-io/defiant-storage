@@ -29,6 +29,10 @@
  * where a set with no value is empty, or the empty text when the operand is
  * flagged EMPTY_IF_NONE. Each principal has a row of its own, so that one
  * row decides each answer.
+ *
+ * An index over two fields of the row changes how a backend writes the
+ * predicate and never its answer, so the sweeps run again under each set of
+ * them, declared over rows that are already there.
  */
 
 namespace membership {
@@ -72,6 +76,8 @@ struct Tie {
   int op;
 };
 
+typedef std::vector<std::pair<std::string, std::string>> IndexPairs;
+
 class ModelMembership : public ModelLanguage {
  protected:
   std::vector<Doc> docs;
@@ -86,13 +92,18 @@ class ModelMembership : public ModelLanguage {
             F("list", GDEFSTOR_FIELD_TEXT,
                 GDEFSTOR_FIELD_MULTIPLE | GDEFSTOR_FIELD_PER_LANGUAGE),
             F("num", GDEFSTOR_FIELD_INTEGER)}));
+    DeclareRel({});
+    Fill();
+  }
+
+  void DeclareRel(const IndexPairs & indexes) {
     ASSERT_EQ(GDEFSTOR_OK, Declare(kRel,
         {F("name", GDEFSTOR_FIELD_TEXT, GDEFSTOR_FIELD_INDEXED),
             F("c0", GDEFSTOR_FIELD_REFERENCE, GDEFSTOR_FIELD_INDEXED),
             F("c1", GDEFSTOR_FIELD_TEXT, GDEFSTOR_FIELD_INDEXED),
             F("n1", GDEFSTOR_FIELD_INTEGER, GDEFSTOR_FIELD_INDEXED),
-            F("who", GDEFSTOR_FIELD_REFERENCE, GDEFSTOR_FIELD_INDEXED)}));
-    Fill();
+            F("who", GDEFSTOR_FIELD_REFERENCE, GDEFSTOR_FIELD_INDEXED)},
+        indexes));
   }
 
   void Add(const char * id, Doc d) {
@@ -421,26 +432,47 @@ class ModelMembership : public ModelLanguage {
     return false;
   }
 
-  /* One tie, for every principal and order: the predicate, its complement,
-   * and it beside another grant. */
   void Sweep(const Tie & t, const std::string & what) {
-    const bool languages = t.outer == TONE || t.outer == LIST;
+    Sweep(std::vector<Tie>{t}, what);
+  }
+
+  /* The ties, all of one row, for every principal and order: the predicate,
+   * its complement, and it beside another grant. */
+  void Sweep(const std::vector<Tie> & ties, const std::string & what) {
+    bool languages = false;
+    for (const Tie & t : ties) {
+      languages = languages || t.outer == TONE || t.outer == LIST;
+    }
     for (const std::string & p : Principals()) {
       for (const char * lang : {"en", "fr", "fr en", ""}) {
         if (!languages && std::strcmp(lang, "en") != 0) {
           continue;
         }
         Q q;
-        GDEFSTOR_QueryOperand column = q.Field(
-            t.column == C1 ? "c1" : (t.column == N1 ? "n1" : "who"));
-        if (t.inner_empty) {
-          column.flags |= GDEFSTOR_QUERY_EMPTY_IF_NONE;
+        std::vector<const GDEFSTOR_QueryNode *> more;
+        for (const Tie & t : ties) {
+          GDEFSTOR_QueryOperand column = q.Field(
+              t.column == C1 ? "c1" : (t.column == N1 ? "n1" : "who"));
+          if (t.inner_empty) {
+            column.flags |= GDEFSTOR_QUERY_EMPTY_IF_NONE;
+          }
+          if (t.column == WHO && (t.outer == GROUP || t.outer == ONE)) {
+            column.flags |= GDEFSTOR_QUERY_AS_TEXT;
+          }
+          more.push_back(q.Cmp(t.op, column, OuterOperand(q, t)));
         }
-        const GDEFSTOR_QueryNode * related =
-            Related(q, p.c_str(), q.Cmp(t.op, column, OuterOperand(q, t)));
+        const GDEFSTOR_QueryNode * related = Related(q, p.c_str(),
+            more.size() == 1 ? more[0] : q.Op(GDEFSTOR_QUERY_AND, more));
         const std::string l = lang;
         auto in = [&](const Doc & d) {
-          return Some(p, [&](const Row & r) { return Holds(t, r, d, l); });
+          return Some(p, [&](const Row & r) {
+            for (const Tie & t : ties) {
+              if (!Holds(t, r, d, l)) {
+                return false;
+              }
+            }
+            return true;
+          });
         };
         const std::string label = what + " " + p;
         Expect(related, lang, in, label);
@@ -488,6 +520,86 @@ class ModelMembership : public ModelLanguage {
           "c1 starts " + std::to_string(flags));
     }
     Sweep({N1, NUM, false, false, GDEFSTOR_QUERY_LT}, "n1<num");
+  }
+
+  /* Rows that hold every pair of a few values in c1 and who, and a number or
+   * none, each under a principal of its own. */
+  void FillPairs() {
+    const char * const c1[] = {nullptr, "", "a", "b"};
+    const char * const who[] = {nullptr, "u2", "u1", "published"};
+    for (int i = 0; i < 4; i++) {
+      for (int k = 0; k < 4; k++) {
+        const std::string n = std::to_string(i) + std::to_string(k);
+        Row r;
+        r.id = "m_t" + n;
+        r.principal = "p_t" + n;
+        r.c1 = c1[i];
+        r.who = who[k];
+        r.n1 = (i + k) % 4; /* 0: none */
+        Add(r);
+      }
+    }
+  }
+
+  /* Both columns tied to the record: a list and the creator, the id and the
+   * creator, and two fields of the record. */
+  void TwoColumnsAgainstTheRecord() {
+    const Outer fields[] = {GROUP, ONE, TONE, LIST};
+    const char * const names[] = {"group", "one", "tone", "list"};
+    FillPairs();
+    for (int f = 0; f < 4; f++) {
+      for (int flags = 0; flags < 4; flags++) {
+        for (int inner = 0; inner < 2; inner++) {
+          Sweep({{C1, fields[f], (flags & 1) != 0, (flags & 2) != 0,
+                     GDEFSTOR_QUERY_EQ},
+                    {WHO, CREATOR, inner != 0, false, GDEFSTOR_QUERY_EQ}},
+              std::string("c1=") + names[f] + " flags " +
+                  std::to_string(flags) + ", who=creator " +
+                  std::to_string(inner));
+        }
+      }
+    }
+    for (int inner = 0; inner < 4; inner++) {
+      Sweep({{C1, ID, (inner & 1) != 0, false, GDEFSTOR_QUERY_EQ},
+                {WHO, CREATOR, (inner & 2) != 0, false, GDEFSTOR_QUERY_EQ}},
+          "c1=id, who=creator " + std::to_string(inner));
+    }
+    for (int flags = 0; flags < 4; flags++) {
+      Sweep({{C1, GROUP, (flags & 1) != 0, (flags & 2) != 0,
+                 GDEFSTOR_QUERY_EQ},
+                {N1, NUM, false, false, GDEFSTOR_QUERY_EQ}},
+          "c1=group, n1=num " + std::to_string(flags));
+      Sweep({{C1, ONE, (flags & 1) != 0, (flags & 2) != 0,
+                 GDEFSTOR_QUERY_EQ},
+                {N1, NUM, false, false, GDEFSTOR_QUERY_EQ}},
+          "c1=one, n1=num " + std::to_string(flags));
+      /* Both ties with an empty-value case of their own. */
+      Sweep({{C1, GROUP, (flags & 1) != 0, (flags & 2) != 0,
+                 GDEFSTOR_QUERY_EQ},
+                {WHO, ONE, (flags & 2) != 0, (flags & 1) != 0,
+                    GDEFSTOR_QUERY_EQ}},
+          "c1=group, who=one " + std::to_string(flags));
+    }
+  }
+
+  /* Two columns by constants, no tie to the record. */
+  void TwoColumnsByConstants() {
+    for (const std::string & p : Principals()) {
+      for (const char * word : {"a", "b"}) {
+        Q q;
+        const GDEFSTOR_QueryNode * related = Related(q, p.c_str(),
+            q.Cmp(GDEFSTOR_QUERY_EQ, q.Field("c1"),
+                q.Values({Text(word)})));
+        auto in = [&](const Doc &) {
+          return Some(p, [&](const Row & r) {
+            return r.c1 != nullptr && std::string(r.c1) == word;
+          });
+        };
+        Expect(related, "en", in, "c1 is " + p);
+        Expect(q.Op(GDEFSTOR_QUERY_NOT, {related}), "en",
+            [&](const Doc & d) { return !in(d); }, "not c1 is " + p);
+      }
+    }
   }
 
   void ARowNotTiedToAColumnOfTheRecord() {
@@ -552,6 +664,28 @@ TEST_F(ModelMembership, AColumnInOtherRelations) {
  * record's state is read inside the row's predicate. */
 TEST_F(ModelMembership, ARowNotTiedToAColumnOfTheRecord) {
   ARowNotTiedToAColumnOfTheRecord();
+}
+
+/* Each column indexed with the principal: the principal is sought with the
+ * tie. */
+TEST_F(ModelMembership, ColumnsIndexedWithThePrincipal) {
+  DeclareRel({{"c0", "c1"}, {"who", "c0"}, {"c0", "n1"}});
+  AColumnAgainstEveryKindOfOperandOfTheRecord();
+  AColumnAgainstTheCreatorTheIdAndANumber();
+  AColumnInOtherRelations();
+  ARowNotTiedToAColumnOfTheRecord();
+  TwoColumnsByConstants();
+}
+
+/* Two columns indexed together and neither with the principal: the two ties
+ * are sought at once, with the empty-value cases of each. */
+TEST_F(ModelMembership, TwoTiesIndexedTogether) {
+  DeclareRel({{"c1", "who"}, {"c1", "n1"}});
+  TwoColumnsAgainstTheRecord();
+}
+
+TEST_F(ModelMembership, TwoTiesWithNoIndexOverThem) {
+  TwoColumnsAgainstTheRecord();
 }
 
 } /* namespace membership */

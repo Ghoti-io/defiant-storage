@@ -193,6 +193,26 @@ typedef struct GDEFSTOR_FieldSpec {
   size_t target_count;
 } GDEFSTOR_FieldSpec;
 
+/** The most indexes over two fields one declaration may hold. */
+#define GDEFSTOR_TYPE_MAX_INDEXES 32
+
+/**
+ * @brief An index over two fields of the root group together. A plain datum;
+ * the caller owns the names for the call.
+ *
+ * A hint, as ::GDEFSTOR_FIELD_INDEXED is: it never changes an answer. It says
+ * that queries tie both fields at once, so a backend that keeps indexes
+ * builds one over the two, in this order. Each field is a single scalar of
+ * the root group that is not personal; a translatable field is indexed by the
+ * value each language holds.
+ */
+typedef struct GDEFSTOR_IndexSpec {
+  const char * first;  ///< The name of the leading field.
+  size_t first_len;    ///< Length of @ref first.
+  const char * second; ///< The name of the other field.
+  size_t second_len;   ///< Length of @ref second.
+} GDEFSTOR_IndexSpec;
+
 /** A type declaration. @ref size is `sizeof(GDEFSTOR_TypeSpec)`. */
 typedef struct GDEFSTOR_TypeSpec {
   size_t size;                      ///< `sizeof(GDEFSTOR_TypeSpec)`.
@@ -200,6 +220,9 @@ typedef struct GDEFSTOR_TypeSpec {
   size_t name_len;                  ///< Length of @ref name.
   const GDEFSTOR_FieldSpec * fields;///< The root group's fields.
   size_t field_count;               ///< How many.
+  /** The indexes over two fields, or none (@ref index_count 0: not read). */
+  const GDEFSTOR_IndexSpec * indexes;
+  size_t index_count; ///< 0 to ::GDEFSTOR_TYPE_MAX_INDEXES.
 } GDEFSTOR_TypeSpec;
 
 /**
@@ -228,6 +251,14 @@ typedef struct GDEFSTOR_TypeSpec {
  * per-language field and is not also translatable. A declaration that breaks
  * one of these is ::GDEFSTOR_ERR_INVALID. A spec equal to what is stored writes
  * nothing.
+ *
+ * The indexes are part of the declaration and, like INDEXED, may change: what
+ * is stored afterwards is the set the spec names. A backend that keeps indexes
+ * builds a new one after the commit and need not remove one the spec no longer
+ * names. A name that is no field of the root group in this spec, a group, a
+ * multiple or a personal field, one field named twice in an index, and a pair
+ * named twice (in either order) are ::GDEFSTOR_ERR_INVALID; more than
+ * ::GDEFSTOR_TYPE_MAX_INDEXES are ::GDEFSTOR_ERR_LIMIT.
  *
  * @return ::GDEFSTOR_OK, ::GDEFSTOR_ERR_INVALID (a name, a type or a shape
  *   that is wrong), ::GDEFSTOR_ERR_LIMIT, ::GDEFSTOR_ERR_UNSUPPORTED, or a
@@ -384,6 +415,22 @@ GDEFSTOR_API GDEFSTOR_Result gdefstor_type_field(const GDEFSTOR_Type * type,
 GDEFSTOR_API GDEFSTOR_Result gdefstor_type_field_target(
     const GDEFSTOR_Type * type, size_t index, size_t target,
     const char ** out_name, size_t * out_len);
+
+/** @return How many indexes over two fields the declaration holds. */
+GDEFSTOR_API size_t gdefstor_type_index_count(const GDEFSTOR_Type * type);
+
+/**
+ * @brief The fields of index over two fields @p index, the leading one first.
+ *   The indexes are in an order that depends only on the set of them.
+ *
+ * @param out_first Receives the leading field's index for
+ *   gdefstor_type_field().
+ * @param out_second Receives the other's.
+ * @return ::GDEFSTOR_OK, or ::GDEFSTOR_ERR_INVALID for an index out of range
+ *   or a NULL argument.
+ */
+GDEFSTOR_API GDEFSTOR_Result gdefstor_type_index(const GDEFSTOR_Type * type,
+    size_t index, size_t * out_first, size_t * out_second);
 
 /**
  * @brief The index of the field at a dotted path, retired or not.

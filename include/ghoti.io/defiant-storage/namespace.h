@@ -226,6 +226,8 @@
 #define gdefstor_type_declare GHOTIIO_DEFSTOR(gdefstor_type_declare)
 #define gdefstor_type_field GHOTIIO_DEFSTOR(gdefstor_type_field)
 #define gdefstor_type_field_count GHOTIIO_DEFSTOR(gdefstor_type_field_count)
+#define gdefstor_type_index GHOTIIO_DEFSTOR(gdefstor_type_index)
+#define gdefstor_type_index_count GHOTIIO_DEFSTOR(gdefstor_type_index_count)
 #define gdefstor_type_field_target GHOTIIO_DEFSTOR(gdefstor_type_field_target)
 #define gdefstor_type_find GHOTIIO_DEFSTOR(gdefstor_type_find)
 #define gdefstor_type_index_state GHOTIIO_DEFSTOR(gdefstor_type_index_state)

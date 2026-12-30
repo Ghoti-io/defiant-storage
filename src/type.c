@@ -322,6 +322,81 @@ static int span_cmp(const char * a, size_t an, const char * b, size_t bn) {
   return an < bn ? -1 : (an > bn);
 }
 
+/* ---- indexes over two fields --------------------------------------------- */
+
+/* The field of the root group with id @p id that an index may name, or
+ * GDEFSTOR_NONE. */
+static size_t indexable(const GDEFSTOR_Type * t, uint32_t id) {
+  size_t i;
+  for (i = 0; i < t->n; i++) {
+    const GDEFSTOR_MField * f = &t->f[i];
+    if (f->id == id) {
+      return f->parent == GDEFSTOR_NONE && f->type != GDEFSTOR_FIELD_GROUP &&
+                     (f->flags & (GDEFSTOR_FIELD_MULTIPLE |
+                                     GDEFSTOR_FIELD_PERSONAL)) == 0
+                 ? i
+                 : GDEFSTOR_NONE;
+    }
+  }
+  return GDEFSTOR_NONE;
+}
+
+/* Put the pair of ids (@p a, @p b) in @p t, in order; 0 for a pair it holds,
+ * in either order. */
+static int add_index_pair(GDEFSTOR_Type * t, uint32_t a, uint32_t b) {
+  size_t i;
+  size_t at = 0;
+  for (i = 0; i < t->nidx; i++) {
+    if ((t->idx[i][0] == a && t->idx[i][1] == b) ||
+        (t->idx[i][0] == b && t->idx[i][1] == a)) {
+      return 0;
+    }
+    if (t->idx[i][0] < a || (t->idx[i][0] == a && t->idx[i][1] < b)) {
+      at = i + 1;
+    }
+  }
+  memmove(&t->idx[at + 1], &t->idx[at], (t->nidx - at) * sizeof t->idx[0]);
+  t->idx[at][0] = a;
+  t->idx[at][1] = b;
+  t->nidx += 1;
+  return 1;
+}
+
+/* The id of the root field of the merged declaration @p t that an index of
+ * the spec names, a field the spec holds, or 0. */
+static uint32_t index_field(const GDEFSTOR_Type * t, const char * name,
+    size_t len) {
+  size_t i;
+  for (i = 0; name != NULL && i < t->n; i++) {
+    const GDEFSTOR_MField * f = &t->f[i];
+    if (f->parent == GDEFSTOR_NONE && !f->retired &&
+        same_span(f->name, f->name_len, name, len)) {
+      return indexable(t, f->id) == i ? f->id : 0;
+    }
+  }
+  return 0;
+}
+
+static GDEFSTOR_Result spec_indexes(GDEFSTOR_Type * t,
+    const GDEFSTOR_TypeSpec * spec) {
+  size_t i;
+  if (spec->index_count > GDEFSTOR_TYPE_MAX_INDEXES) {
+    return GDEFSTOR_ERR_LIMIT;
+  }
+  if (spec->index_count > 0 && spec->indexes == NULL) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  for (i = 0; i < spec->index_count; i++) {
+    const GDEFSTOR_IndexSpec * x = &spec->indexes[i];
+    uint32_t a = index_field(t, x->first, x->first_len);
+    uint32_t b = index_field(t, x->second, x->second_len);
+    if (a == 0 || b == 0 || a == b || !add_index_pair(t, a, b)) {
+      return GDEFSTOR_ERR_INVALID;
+    }
+  }
+  return GDEFSTOR_OK;
+}
+
 /* ---- checking a spec ----------------------------------------------------- */
 
 static GDEFSTOR_Result check_targets(const GDEFSTOR_FieldSpec * s) {
@@ -829,6 +904,18 @@ GDEFSTOR_Result gdefstor_model_type_text(const GDEFSTOR_Type * t, char ** out,
   put_num(&w, (long long)t->root_columns);
   put(&w, ",\"fields\":");
   put_fields(&w, t, GDEFSTOR_NONE);
+  if (t->nidx != 0) {
+    size_t i;
+    put(&w, ",\"indexes\":[");
+    for (i = 0; i < t->nidx; i++) {
+      put(&w, i > 0 ? ",[" : "[");
+      put_num(&w, (long long)t->idx[i][0]);
+      put(&w, ",");
+      put_num(&w, (long long)t->idx[i][1]);
+      put(&w, "]");
+    }
+    put(&w, "]");
+  }
   put(&w, "}");
   if (w.rc != GDEFSTOR_OK) {
     gcu_allocator_free(t->alloc, w.buf);
@@ -996,6 +1083,46 @@ static GDEFSTOR_Result parse_fields(GDEFSTOR_Type * t, size_t * cap,
   return GDEFSTOR_OK;
 }
 
+/* The optional "indexes" of a stored declaration, after its fields: pairs of
+ * field ids, written only when there is one. */
+static GDEFSTOR_Result parse_indexes(GDEFSTOR_Type * t,
+    const GTEXT_JSON_Value * a) {
+  size_t i;
+  size_t n;
+  if (a == NULL) {
+    return GDEFSTOR_OK;
+  }
+  if (gtext_json_typeof(a) != GTEXT_JSON_ARRAY) {
+    return GDEFSTOR_ERR_CORRUPT;
+  }
+  n = gtext_json_array_size(a);
+  if (n == 0 || n > GDEFSTOR_TYPE_MAX_INDEXES) {
+    return GDEFSTOR_ERR_CORRUPT;
+  }
+  for (i = 0; i < n; i++) {
+    const GTEXT_JSON_Value * p = gtext_json_array_get(a, i);
+    int64_t v[2];
+    size_t k;
+    if (p == NULL || gtext_json_typeof(p) != GTEXT_JSON_ARRAY ||
+        gtext_json_array_size(p) != 2) {
+      return GDEFSTOR_ERR_CORRUPT;
+    }
+    for (k = 0; k < 2; k++) {
+      if (gtext_json_get_i64(gtext_json_array_get(p, k), &v[k]) !=
+              GTEXT_JSON_OK ||
+          v[k] <= 0 || v[k] >= (int64_t)UINT32_MAX ||
+          indexable(t, (uint32_t)v[k]) == GDEFSTOR_NONE) {
+        return GDEFSTOR_ERR_CORRUPT;
+      }
+    }
+    if (v[0] == v[1] ||
+        !add_index_pair(t, (uint32_t)v[0], (uint32_t)v[1])) {
+      return GDEFSTOR_ERR_CORRUPT;
+    }
+  }
+  return GDEFSTOR_OK;
+}
+
 static GDEFSTOR_Result from_json(GTEXT_JSON_Status code) {
   if (code == GTEXT_JSON_E_OOM) {
     return GDEFSTOR_ERR_OOM;
@@ -1048,6 +1175,9 @@ GDEFSTOR_Result gdefstor_model_type_parse(const GDEFSTOR_Allocator * alloc,
   if (rc == GDEFSTOR_OK) {
     rc = parse_fields(t, &cap, gtext_json_object_get(root, "fields", 6),
         GDEFSTOR_NONE, 0);
+  }
+  if (rc == GDEFSTOR_OK) {
+    rc = parse_indexes(t, gtext_json_object_get(root, "indexes", 7));
   }
   gtext_json_free(root);
   if (rc == GDEFSTOR_OK) {
@@ -1146,6 +1276,9 @@ GDEFSTOR_Result gdefstor_type_declare(GDEFSTOR_Write * write,
   }
   rc = merge_group(&m, GDEFSTOR_NONE, spec->fields, spec->field_count,
       GDEFSTOR_NONE);
+  if (rc == GDEFSTOR_OK) {
+    rc = spec_indexes(m.t, spec);
+  }
   if (rc == GDEFSTOR_OK &&
       (subject_translatable(m.t) || subject_targeted(m.t))) {
     /* A retired personal field still names its subject. */
@@ -1275,6 +1408,21 @@ GDEFSTOR_Result gdefstor_write_type_get(GDEFSTOR_Write * write,
   }
   return gdefstor_model_type_load(write->store, txn, write->tenant,
       write->tenant_len, type, type_len, out_type);
+}
+
+size_t gdefstor_type_index_count(const GDEFSTOR_Type * type) {
+  return type == NULL ? 0 : type->nidx;
+}
+
+GDEFSTOR_Result gdefstor_type_index(const GDEFSTOR_Type * type, size_t index,
+    size_t * out_first, size_t * out_second) {
+  if (type == NULL || index >= type->nidx || out_first == NULL ||
+      out_second == NULL) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  *out_first = indexable(type, type->idx[index][0]);
+  *out_second = indexable(type, type->idx[index][1]);
+  return GDEFSTOR_OK;
 }
 
 GDEFSTOR_Result gdefstor_type_find(const GDEFSTOR_Type * type,

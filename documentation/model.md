@@ -59,6 +59,13 @@ Money is a decimal, never a float.
   transaction (AD-15); until it is built, `gdefstor_type_index_state()` reads
   the field `GDEFSTOR_INDEX_INDEXING`, then `GDEFSTOR_INDEX_READY`, and
   queries on it answer the same throughout.
+A type may also declare indexes over two root fields
+(`GDEFSTOR_TypeSpec::indexes`, at most `GDEFSTOR_TYPE_MAX_INDEXES`): a hint
+for queries that equate both at once, which never changes an answer. Each
+field must be neither a group, multiple, personal nor retired. The set is
+what the latest declaration names; a backend need not remove one that an
+earlier declaration named.
+
 - `TRANSLATABLE`: a scalar field whose value is written per language. It may
   not be a group, sit inside a per-language field, or be the subject field of
   a personal one. It may be turned on later, never off.
