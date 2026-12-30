@@ -98,7 +98,26 @@ struct Blind {
   std::string lang;
 };
 
+/* One row of a saved language copy, and a copy's catalog entry. */
+struct CRow {
+  uint64_t number = 0;
+  uint32_t group = 0;
+  uint64_t item = 0;
+  std::vector<OVal> vals;
+};
+
+struct CopyE {
+  std::string type;
+  uint64_t number = 0;
+  std::string chain;
+  std::string fields;
+  uint64_t cursor = 0;
+  int ready = 0;
+  int dropped = 0;
+};
+
 struct Ent {
+  std::vector<CRow> crows; /* derived: its rows of every copy */
   uint64_t row = 0;
   std::string type;
   std::string pid;
@@ -139,6 +158,12 @@ struct Ob {
 };
 
 struct Tenant {
+  /* The saved language copies: the wanted chains, each (type, language)'s
+   * (translated, source), the copies and the last number given out. */
+  std::vector<std::string> wanted;
+  std::map<std::pair<std::string, std::string>, std::pair<int, int>> tags;
+  std::vector<CopyE> copies;
+  uint64_t last_copy = 0;
   std::map<std::string, std::string> types;
   std::vector<Ent> ents;                 /* row - 1 */
   std::map<std::string, uint64_t> pids;  /* derived */
@@ -796,7 +821,230 @@ static GDEFSTOR_Result s_nested_query(void * ctx, const char * t, size_t tl,
 
 static GDEFSTOR_Result s_rebuild(void * ctx, void * txn) {
   (void)ctx;
-  derive(static_cast<Txn *>(txn)->copy);
+  Tenant & t = static_cast<Txn *>(txn)->copy;
+  derive(t);
+  t.tags.clear();
+  for (const Ent & e : t.ents) {
+    if (e.revision == 0) {
+      continue;
+    }
+    t.tags[{e.type, e.source}].second = 1;
+    for (const Rev & r : e.revs) {
+      size_t at = 0;
+      while (at < r.langs.size()) {
+        size_t end = r.langs.find(',', at);
+        end = end == std::string::npos ? r.langs.size() : end;
+        std::string tag = r.langs.substr(at, end - at);
+        if (tag != e.source) {
+          t.tags[{e.type, tag}].first = 1;
+        }
+        at = end + 1;
+      }
+    }
+  }
+  return GDEFSTOR_OK;
+}
+
+static GDEFSTOR_ModelCopy lend_copy(const CopyE & c) {
+  GDEFSTOR_ModelCopy m;
+  std::memset(&m, 0, sizeof m);
+  m.type = c.type.data();
+  m.type_len = c.type.size();
+  m.number = c.number;
+  m.chain = c.chain.data();
+  m.chain_len = c.chain.size();
+  m.fields = c.fields.data();
+  m.fields_len = c.fields.size();
+  m.cursor = c.cursor;
+  m.ready = c.ready;
+  m.dropped = c.dropped;
+  return m;
+}
+
+static GDEFSTOR_Result s_copy_load(void * ctx, void * txn, const char * t,
+    size_t tl, const char * type, size_t type_len,
+    const GDEFSTOR_ModelCopyVisitor * v) {
+  Tenant * ten = view(static_cast<Scratch *>(ctx), txn, t, tl);
+  std::string only(type_len == 0 ? "" : type, type_len);
+  GDEFSTOR_Result rc = GDEFSTOR_OK;
+  if (ten == nullptr) {
+    return GDEFSTOR_OK;
+  }
+  for (const std::string & w : ten->wanted) {
+    rc = rc != GDEFSTOR_OK ? rc : v->wanted(v->ctx, w.data(), w.size());
+  }
+  for (const auto & kv : ten->tags) {
+    GDEFSTOR_ModelCopyTag tag;
+    if (rc != GDEFSTOR_OK || (!only.empty() && kv.first.first != only)) {
+      continue;
+    }
+    std::memset(&tag, 0, sizeof tag);
+    tag.language = kv.first.second.data();
+    tag.language_len = kv.first.second.size();
+    tag.translated = kv.second.first;
+    tag.source = kv.second.second;
+    rc = v->tag(v->ctx, kv.first.first.data(), kv.first.first.size(), &tag);
+  }
+  for (const CopyE & c : ten->copies) {
+    if (rc != GDEFSTOR_OK || (!only.empty() && c.type != only)) {
+      continue;
+    }
+    GDEFSTOR_ModelCopy m = lend_copy(c);
+    rc = v->copy(v->ctx, &m);
+  }
+  return rc;
+}
+
+static GDEFSTOR_Result s_copy_want(void * ctx, void * txn,
+    const GDEFSTOR_ModelText * chains, size_t count) {
+  (void)ctx;
+  Tenant & t = static_cast<Txn *>(txn)->copy;
+  t.wanted.clear();
+  for (size_t i = 0; i < count; i++) {
+    t.wanted.emplace_back(chains[i].text, chains[i].len);
+  }
+  return GDEFSTOR_OK;
+}
+
+static GDEFSTOR_Result s_copy_tag(void * ctx, void * txn, const char * type,
+    size_t type_len, const GDEFSTOR_ModelCopyTag * tag) {
+  (void)ctx;
+  Tenant & t = static_cast<Txn *>(txn)->copy;
+  std::pair<int, int> & f = t.tags[{std::string(type, type_len),
+      std::string(tag->language, tag->language_len)}];
+  f.first |= tag->translated;
+  f.second |= tag->source;
+  return GDEFSTOR_OK;
+}
+
+static GDEFSTOR_Result s_copy_number(void * ctx, void * txn, uint64_t * out) {
+  (void)ctx;
+  *out = ++static_cast<Txn *>(txn)->copy.last_copy;
+  return GDEFSTOR_OK;
+}
+
+static GDEFSTOR_Result s_copy_put(void * ctx, void * txn,
+    const GDEFSTOR_ModelCopy * m) {
+  (void)ctx;
+  Tenant & t = static_cast<Txn *>(txn)->copy;
+  std::string type(m->type, m->type_len);
+  for (CopyE & c : t.copies) {
+    if (c.number == m->number && c.type == type) {
+      c.cursor = m->cursor;
+      c.ready = m->ready;
+      c.dropped = m->dropped;
+      return GDEFSTOR_OK;
+    }
+  }
+  CopyE c;
+  c.type = type;
+  c.number = m->number;
+  c.chain.assign(m->chain, m->chain_len);
+  c.fields.assign(m->fields, m->fields_len);
+  c.cursor = m->cursor;
+  c.ready = m->ready;
+  c.dropped = m->dropped;
+  t.copies.push_back(c);
+  return GDEFSTOR_OK;
+}
+
+static GDEFSTOR_Result s_copy_remove(void * ctx, void * txn, const char * type,
+    size_t type_len, uint64_t number) {
+  (void)ctx;
+  Tenant & t = static_cast<Txn *>(txn)->copy;
+  for (size_t i = 0; i < t.copies.size(); i++) {
+    if (t.copies[i].number == number &&
+        t.copies[i].type == std::string(type, type_len)) {
+      t.copies.erase(t.copies.begin() + static_cast<long>(i));
+      break;
+    }
+  }
+  return GDEFSTOR_OK;
+}
+
+static GDEFSTOR_Result s_copy_records(void * ctx, void * txn,
+    const char * type, size_t type_len, uint64_t after, size_t max,
+    const GDEFSTOR_ModelVisitor * v) {
+  (void)ctx;
+  Tenant & t = static_cast<Txn *>(txn)->copy;
+  size_t n = 0;
+  for (const Ent & e : t.ents) {
+    if (e.row <= after || e.revision == 0 ||
+        e.type != std::string(type, type_len) || n == max) {
+      continue;
+    }
+    GDEFSTOR_ModelEntity m = lend(e);
+    GDEFSTOR_Result rc = v->entity(v->ctx, &m);
+    if (rc != GDEFSTOR_OK) {
+      return rc;
+    }
+    n++;
+  }
+  return GDEFSTOR_OK;
+}
+
+static void drop_crows(Ent & e, const uint64_t * numbers, size_t count) {
+  std::vector<CRow> kept;
+  for (const CRow & r : e.crows) {
+    bool gone = false;
+    for (size_t i = 0; i < count; i++) {
+      gone = gone || numbers[i] == r.number;
+    }
+    if (!gone) {
+      kept.push_back(r);
+    }
+  }
+  e.crows = kept;
+}
+
+static GDEFSTOR_Result s_copy_write(void * ctx, void * txn,
+    const GDEFSTOR_Type * type, uint64_t row, const uint64_t * numbers,
+    size_t number_count, const GDEFSTOR_ModelCopyRow * rows,
+    size_t row_count) {
+  (void)ctx;
+  (void)type;
+  Tenant & t = static_cast<Txn *>(txn)->copy;
+  if (row == 0 || row > t.ents.size()) {
+    return GDEFSTOR_ERR_INTERNAL;
+  }
+  Ent & e = t.ents[row - 1];
+  drop_crows(e, numbers, number_count);
+  for (size_t i = 0; i < row_count; i++) {
+    CRow r;
+    r.number = rows[i].number;
+    r.group = rows[i].group;
+    r.item = rows[i].item;
+    for (size_t k = 0; k < rows[i].value_count; k++) {
+      r.vals.push_back(own(rows[i].values[k]));
+    }
+    e.crows.push_back(r);
+  }
+  return GDEFSTOR_OK;
+}
+
+static GDEFSTOR_Result s_copy_purge(void * ctx, void * txn,
+    const GDEFSTOR_Type * type, uint64_t number, size_t max,
+    size_t * out_purged, int * out_more) {
+  (void)ctx;
+  (void)type;
+  Tenant & t = static_cast<Txn *>(txn)->copy;
+  *out_purged = 0;
+  *out_more = 0;
+  for (Ent & e : t.ents) {
+    bool has = false;
+    for (const CRow & r : e.crows) {
+      has = has || r.number == number;
+    }
+    if (!has) {
+      continue;
+    }
+    if (*out_purged == max) {
+      *out_more = 1;
+      break;
+    }
+    drop_crows(e, &number, 1);
+    *out_purged += 1;
+  }
   return GDEFSTOR_OK;
 }
 
@@ -808,6 +1056,35 @@ static GDEFSTOR_Result s_dump(void * ctx, const char * t, size_t tl, int which,
   Tenant * ten = view(static_cast<Scratch *>(ctx), nullptr, t, tl);
   GDEFSTOR_Result rc = GDEFSTOR_OK;
   if (ten == nullptr) {
+    return GDEFSTOR_OK;
+  }
+  if (which == GDEFSTOR_MODEL_COPIES) {
+    for (const CopyE & c : ten->copies) {
+      if (c.dropped) {
+        continue;
+      }
+      GDEFSTOR_ModelCopy m = lend_copy(c);
+      rc = v->copy(v->ctx, &m);
+      for (const Ent & e : ten->ents) {
+        for (const CRow & r : e.crows) {
+          if (rc != GDEFSTOR_OK || r.number != c.number || e.type != c.type) {
+            continue;
+          }
+          std::vector<GDEFSTOR_Value> vals = lend(r.vals);
+          GDEFSTOR_ModelCopyRow row;
+          std::memset(&row, 0, sizeof row);
+          row.number = r.number;
+          row.group = r.group;
+          row.item = r.item;
+          row.values = vals.empty() ? nullptr : vals.data();
+          row.value_count = vals.size();
+          rc = v->copy_row(v->ctx, &m, e.row, &row);
+        }
+      }
+      if (rc != GDEFSTOR_OK) {
+        return rc;
+      }
+    }
     return GDEFSTOR_OK;
   }
   if (which == GDEFSTOR_MODEL_TRUTH) {
@@ -1379,6 +1656,16 @@ static void ScratchBackend(const GDEFSTOR_Allocator * alloc,
   mb.restore_counter = s_restore_counter;
   mb.restore_outbox = s_restore_outbox;
   mb.blind_put = s_blind_put;
+  mb.copy_ctx = s;
+  mb.copy_load = s_copy_load;
+  mb.copy_want = s_copy_want;
+  mb.copy_tag = s_copy_tag;
+  mb.copy_number = s_copy_number;
+  mb.copy_put = s_copy_put;
+  mb.copy_remove = s_copy_remove;
+  mb.copy_records = s_copy_records;
+  mb.copy_write = s_copy_write;
+  mb.copy_purge = s_copy_purge;
 }
 
 void (*ModelBackendHook)(GDEFSTOR_ModelBackend *) = nullptr;

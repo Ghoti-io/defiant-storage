@@ -86,6 +86,60 @@
 extern "C" {
 #endif
 
+/** A piece of text, borrowed for the call. */
+typedef struct GDEFSTOR_ModelText {
+  const char * text; ///< The bytes.
+  size_t len;        ///< How many.
+} GDEFSTOR_ModelText;
+
+/** A language a type's records have been written in (model.h, "saved
+ * language copies"). */
+typedef struct GDEFSTOR_ModelCopyTag {
+  const char * language; ///< The tag.
+  size_t language_len;   ///< Its length.
+  int translated;        ///< A record of the type has a translation in it.
+  int source;            ///< It is the source language of a record.
+} GDEFSTOR_ModelCopyTag;
+
+/** A copy in a tenant's catalog. */
+typedef struct GDEFSTOR_ModelCopy {
+  const char * type;    ///< Its type.
+  size_t type_len;      ///< Its length.
+  uint64_t number;      ///< Its number, never given out again.
+  const char * chain;   ///< Its effective chain, tags joined by `,`.
+  size_t chain_len;     ///< Its length.
+  /** The ids of the fields it holds (GDEFSTOR_FieldInfo::id), ascending, in
+   * decimal, joined by `,`. */
+  const char * fields;
+  size_t fields_len;    ///< Its length.
+  uint64_t cursor;      ///< The last entity row the build has read.
+  int ready;            ///< Every saved record has its rows.
+  int dropped;          ///< Not wanted: never read, its rows being purged.
+} GDEFSTOR_ModelCopy;
+
+/** One row of a copy: one shared item of a record. */
+typedef struct GDEFSTOR_ModelCopyRow {
+  uint64_t number;     ///< The copy.
+  uint32_t group;      ///< The item's group.
+  uint64_t item;       ///< The item.
+  /** By column number of the group, as many as the group has columns: the
+   * value shown for a copied field, absent (type 0) for every other. */
+  const GDEFSTOR_Value * values;
+  size_t value_count;  ///< How many.
+} GDEFSTOR_ModelCopyRow;
+
+/** Where `copy_load` hands a catalog, in no particular order. */
+typedef struct GDEFSTOR_ModelCopyVisitor {
+  void * ctx; ///< Passed to every member.
+  /** A wanted chain, tags joined by `,`. */
+  GDEFSTOR_Result (*wanted)(void * ctx, const char * chain, size_t chain_len);
+  /** A language of a type. */
+  GDEFSTOR_Result (*tag)(void * ctx, const char * type, size_t type_len,
+      const GDEFSTOR_ModelCopyTag * tag);
+  /** A copy, dropped ones included. */
+  GDEFSTOR_Result (*copy)(void * ctx, const GDEFSTOR_ModelCopy * copy);
+} GDEFSTOR_ModelCopyVisitor;
+
 /** An entity row (`T`), with its derived newest state. */
 typedef struct GDEFSTOR_ModelEntity {
   uint64_t row;             ///< Assigned by the backend: increasing, never reused.
@@ -307,6 +361,12 @@ typedef struct GDEFSTOR_ModelVisitor {
    * `languages`. */
   GDEFSTOR_Result (*language)(void * ctx, uint64_t row, const char * language,
       size_t language_len);
+  /** A copy that is not dropped, from `dump` (GDEFSTOR_MODEL_COPIES). */
+  GDEFSTOR_Result (*copy)(void * ctx, const GDEFSTOR_ModelCopy * copy);
+  /** A row of such a copy, of entity @p row, after its `copy`, from `dump`
+   * (GDEFSTOR_MODEL_COPIES). */
+  GDEFSTOR_Result (*copy_row)(void * ctx, const GDEFSTOR_ModelCopy * copy,
+      uint64_t row, const GDEFSTOR_ModelCopyRow * values);
 } GDEFSTOR_ModelVisitor;
 
 /** What a backend's `query` is handed: a query the port has checked. */
@@ -511,7 +571,9 @@ typedef struct GDEFSTOR_ModelBackend {
   GDEFSTOR_Result (*rebuild)(void * ctx, void * txn);
   /** Visit, as of the last commit: GDEFSTOR_MODEL_TRUTH, every `type`,
    * `entity`, `state`, `revision`, `item` version and `draft`;
-   * GDEFSTOR_MODEL_CURRENT, every `entity` and current `item`. */
+   * GDEFSTOR_MODEL_CURRENT, every `entity` and current `item`;
+   * GDEFSTOR_MODEL_COPIES, every `copy` and `copy_row` (only a backend that
+   * keeps copies is asked). */
   GDEFSTOR_Result (*dump)(void * ctx, const char * tenant, size_t tenant_len,
       int which, const GDEFSTOR_ModelVisitor * visitor);
   /* ---- optional --------------------------------------------------------
@@ -704,6 +766,61 @@ typedef struct GDEFSTOR_ModelBackend {
   GDEFSTOR_Result (*nested_query)(void * nested_ctx, const char * tenant,
       size_t tenant_len, const GDEFSTOR_ModelNestedPlan * plan,
       GDEFSTOR_ModelNestedHits * out);
+  /* ---- saved language copies (model.h): optional, all nine or none --------
+   * A backend that sets them keeps the catalog (the wanted chains; per type
+   * its languages and its copies) and the copies' rows. It only stores: the
+   * port decides which copies there are and what their rows hold. They are
+   * derived data: `dump` visits them only for GDEFSTOR_MODEL_COPIES, and a
+   * snapshot does not hold them. `rebuild` recomputes each type's languages
+   * from the revision rows and each entity's source, and may delete every
+   * copy row (the port drops every copy after it). A backend's queries may
+   * read a copy that is ready and not dropped whose chain is exactly
+   * gdefstor_model_copy_chain() of the query's order, for the fields it
+   * holds, from the same snapshot as the rows the query reads; the answer
+   * must be the one gdefstor_model_scan() gives. */
+  /** The context the nine below are called with, kept apart from @ref ctx for
+   * the reason @ref index_ctx is. */
+  void * copy_ctx;
+  /** Visit the catalog as @p txn sees it (NULL: the last commit): every
+   * wanted chain, and the languages and copies of @p type (every type when
+   * @p type_len is 0). */
+  GDEFSTOR_Result (*copy_load)(void * copy_ctx, void * txn,
+      const char * tenant, size_t tenant_len, const char * type,
+      size_t type_len, const GDEFSTOR_ModelCopyVisitor * visitor);
+  /** Replace the wanted chains, each tags joined by `,`, no two equal. */
+  GDEFSTOR_Result (*copy_want)(void * copy_ctx, void * txn,
+      const GDEFSTOR_ModelText * chains, size_t count);
+  /** Add a language of @p type, or set the flags @p tag has on the one there
+   * is. A flag is never cleared. */
+  GDEFSTOR_Result (*copy_tag)(void * copy_ctx, void * txn, const char * type,
+      size_t type_len, const GDEFSTOR_ModelCopyTag * tag);
+  /** A number no committed copy of the tenant has had, at least 1. It is
+   * never lowered, by `rebuild` neither. */
+  GDEFSTOR_Result (*copy_number)(void * copy_ctx, void * txn,
+      uint64_t * out_number);
+  /** Insert the copy (@p copy->type, @p copy->number), or set its cursor,
+   * ready and dropped. */
+  GDEFSTOR_Result (*copy_put)(void * copy_ctx, void * txn,
+      const GDEFSTOR_ModelCopy * copy);
+  /** Remove a copy from the catalog, its rows purged. */
+  GDEFSTOR_Result (*copy_remove)(void * copy_ctx, void * txn,
+      const char * type, size_t type_len, uint64_t number);
+  /** Visit (`entity`), in ascending row order, at most @p max entities of
+   * @p type that have a revision and a row past @p after, deleted and
+   * unpublished ones included. */
+  GDEFSTOR_Result (*copy_records)(void * copy_ctx, void * txn,
+      const char * type, size_t type_len, uint64_t after, size_t max,
+      const GDEFSTOR_ModelVisitor * visitor);
+  /** Replace entity @p row's rows of the copies @p numbers with @p rows. */
+  GDEFSTOR_Result (*copy_write)(void * copy_ctx, void * txn,
+      const GDEFSTOR_Type * type, uint64_t row, const uint64_t * numbers,
+      size_t number_count, const GDEFSTOR_ModelCopyRow * rows,
+      size_t row_count);
+  /** Delete the rows of up to @p max entities of copy @p number:
+   * `*out_purged` how many entities, `*out_more` whether rows are left. */
+  GDEFSTOR_Result (*copy_purge)(void * copy_ctx, void * txn,
+      const GDEFSTOR_Type * type, uint64_t number, size_t max,
+      size_t * out_purged, int * out_more);
 } GDEFSTOR_ModelBackend;
 
 /**
@@ -732,6 +849,23 @@ GDEFSTOR_API GDEFSTOR_Result gdefstor_model_nested_scan(
  * GDEFSTOR_ModelNestedPlan::alloc. */
 GDEFSTOR_API void gdefstor_model_nested_hits_release(
     const GDEFSTOR_Allocator * alloc, GDEFSTOR_ModelNestedHits * hits);
+
+/**
+ * @brief The effective chain of @p order for a type whose languages are
+ * @p tags: the copy a query with that order may read.
+ *
+ * The order's tags that any record of the type has a translation or its source
+ * in, each once, without the trailing ones no record has a translation in.
+ * Both orders show the same values. Empty: every record shows its source (the
+ * shared rows), and no copy is needed.
+ *
+ * @param out Room for @p count entries; they borrow @p order's tags.
+ * @return How many were written.
+ */
+GDEFSTOR_API size_t gdefstor_model_copy_chain(
+    const GDEFSTOR_QueryLanguage * order, size_t count,
+    const GDEFSTOR_ModelCopyTag * tags, size_t tag_count,
+    GDEFSTOR_QueryLanguage * out);
 
 /** @brief Release what a `query` wrote, with GDEFSTOR_ModelPlan::alloc. */
 GDEFSTOR_API void gdefstor_model_hits_release(const GDEFSTOR_Allocator * alloc,

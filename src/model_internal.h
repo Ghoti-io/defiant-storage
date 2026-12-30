@@ -28,6 +28,7 @@
 #define GHOTI_IO_GDEFSTOR_SRC_MODEL_INTERNAL_H
 
 #include <ghoti.io/defiant-storage/macros.h>
+#include <ghoti.io/defiant-storage/model_backend.h>
 #include <ghoti.io/defiant-storage/query.h>
 #include "internal.h"
 #include <ghoti.io/text/json.h>
@@ -74,6 +75,15 @@
   GHOTIIO_DEFSTOR(gdefstor_model_value_from_json)
 #define gdefstor_write_narrowed GHOTIIO_DEFSTOR(gdefstor_write_narrowed)
 #define gdefstor_model_draft_refs GHOTIIO_DEFSTOR(gdefstor_model_draft_refs)
+
+#define gdefstor_model_copies_saved GHOTIIO_DEFSTOR(gdefstor_model_copies_saved)
+#define gdefstor_model_copies_sync GHOTIIO_DEFSTOR(gdefstor_model_copies_sync)
+#define gdefstor_model_copies_rebuilt \
+  GHOTIIO_DEFSTOR(gdefstor_model_copies_rebuilt)
+#define gdefstor_model_copy_rows GHOTIIO_DEFSTOR(gdefstor_model_copy_rows)
+#define gdefstor_model_copy_rows_release \
+  GHOTIIO_DEFSTOR(gdefstor_model_copy_rows_release)
+#define gdefstor_model_has_copies GHOTIIO_DEFSTOR(gdefstor_model_has_copies)
 
 /* "No field": the parent of a root-group field, an unset index. */
 #define GDEFSTOR_NONE SIZE_MAX
@@ -251,6 +261,61 @@ int gdefstor_model_type_name_ok(const char * p, size_t n);
 
 /* Well-formed UTF-8 with no NUL, no surrogate and no overlong form. */
 int gdefstor_model_utf8_ok(const uint8_t * p, size_t n);
+
+/* Whether @p f is a field a saved language copy holds. A translatable field
+ * is never in a list and never per-language, so it is a root column or the
+ * column of a root multiple field. */
+static inline int gdefstor_model_copied(const GDEFSTOR_MField * f) {
+  return f->type != GDEFSTOR_FIELD_GROUP && !f->eff_retired &&
+         (f->flags & (GDEFSTOR_FIELD_TRANSLATABLE | GDEFSTOR_FIELD_INDEXED |
+                         GDEFSTOR_FIELD_PERSONAL)) ==
+             (GDEFSTOR_FIELD_TRANSLATABLE | GDEFSTOR_FIELD_INDEXED);
+}
+
+/* Whether the store's backend keeps saved language copies. */
+int gdefstor_model_has_copies(const GDEFSTOR_Store * store);
+
+/* What a save that has written entity @p row does for the copies: record the
+ * languages it wrote (@p touched, the revision's), derive the type's copies
+ * again and replace the entity's rows of each. copies.c. */
+GDEFSTOR_Result gdefstor_model_copies_saved(GDEFSTOR_Write * write, void * txn,
+    const GDEFSTOR_Type * type, uint64_t row, const char * source,
+    size_t source_len, const GDEFSTOR_QueryLanguage * touched,
+    size_t touched_count);
+
+/* Derive @p type's copies again, after its declaration changed. */
+GDEFSTOR_Result gdefstor_model_copies_sync(GDEFSTOR_Write * write, void * txn,
+    const GDEFSTOR_Type * type);
+
+/* Drop every copy and derive them again, after a rebuild. */
+GDEFSTOR_Result gdefstor_model_copies_rebuilt(GDEFSTOR_Write * write,
+    void * txn);
+
+/* One copy to compose a record for. */
+typedef struct GDEFSTOR_CopyWant {
+  uint64_t number;
+  const char * chain; /* tags joined by ',' */
+  size_t chain_len;
+} GDEFSTOR_CopyWant;
+
+/* The rows of one record for some copies, and what their values borrow. */
+typedef struct GDEFSTOR_CopyRows {
+  GDEFSTOR_ModelCopyRow * v;
+  size_t n;
+  size_t cap;
+  void * snapshot;
+} GDEFSTOR_CopyRows;
+
+/* Read entity @p row's current items in @p txn and compose, for each copy,
+ * one row for each shared item of a group holding a copied field: what the
+ * reference engine shows for that order. model_query.c. */
+GDEFSTOR_Result gdefstor_model_copy_rows(GDEFSTOR_Store * store, void * txn,
+    const char * tenant, size_t tenant_len, const GDEFSTOR_Type * type,
+    uint64_t row, const char * source, size_t source_len,
+    const GDEFSTOR_CopyWant * copies, size_t count, GDEFSTOR_CopyRows * out);
+
+void gdefstor_model_copy_rows_release(const GDEFSTOR_Allocator * alloc,
+    GDEFSTOR_CopyRows * rows);
 
 /* A value (type != 0) fit for field @p f: ERR_INVALID or ERR_LIMIT. */
 GDEFSTOR_Result gdefstor_model_value_check(const GDEFSTOR_MField * f,

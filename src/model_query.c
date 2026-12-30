@@ -1269,6 +1269,158 @@ static GDEFSTOR_Result compose(Engine * e, Snap * s) {
   return rc;
 }
 
+static GDEFSTOR_Result on_item(void * ctx, uint64_t row,
+    const GDEFSTOR_ModelItem * i);
+
+/* ---- the rows of a saved language copy ----------------------------------- */
+
+/* Whether group @p g has a column a copy holds. */
+static int group_copied(const GDEFSTOR_Type * t, uint32_t g) {
+  uint32_t c;
+  for (c = 0; c < t->group_ncols[g]; c++) {
+    const GDEFSTOR_MField * f = &t->f[t->col_field[t->col_base[g] + c]];
+    if (!gdefstor_model_marker(f, g) && gdefstor_model_copied(f)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* Keep the rows of one composed view: its values of copied columns, the rest
+ * left out. The view's value arrays are taken over. */
+static GDEFSTOR_Result keep_copy_rows(const GDEFSTOR_Allocator * alloc,
+    const GDEFSTOR_Type * t, uint64_t number, View * v,
+    GDEFSTOR_CopyRows * out) {
+  size_t i;
+  for (i = 0; i < v->nitems; i++) {
+    SItem * it = &v->items[i];
+    GDEFSTOR_ModelCopyRow * r;
+    uint32_t c;
+    if (!group_copied(t, it->group)) {
+      continue;
+    }
+    if (out->n == out->cap) {
+      size_t grown = out->cap == 0 ? 8 : out->cap * 2;
+      GDEFSTOR_ModelCopyRow * next = (GDEFSTOR_ModelCopyRow *)
+          gcu_allocator_realloc(alloc, out->v, grown * sizeof *next);
+      if (next == NULL) {
+        return GDEFSTOR_ERR_OOM;
+      }
+      out->v = next;
+      out->cap = grown;
+    }
+    for (c = 0; c < it->nvals; c++) {
+      const GDEFSTOR_MField * f =
+          &t->f[t->col_field[t->col_base[it->group] + c]];
+      if (gdefstor_model_marker(f, it->group) || !gdefstor_model_copied(f)) {
+        memset(&it->vals[c], 0, sizeof it->vals[c]);
+      }
+    }
+    r = &out->v[out->n++];
+    r->number = number;
+    r->group = it->group;
+    r->item = it->item;
+    r->values = it->vals;
+    r->value_count = it->nvals;
+    it->vals = NULL;
+  }
+  return GDEFSTOR_OK;
+}
+
+void gdefstor_model_copy_rows_release(const GDEFSTOR_Allocator * alloc,
+    GDEFSTOR_CopyRows * rows) {
+  size_t i;
+  for (i = 0; i < rows->n; i++) {
+    gcu_allocator_free(alloc, (void *)rows->v[i].values);
+  }
+  gcu_allocator_free(alloc, rows->v);
+  if (rows->snapshot != NULL) {
+    snap_release(alloc, (Snap *)rows->snapshot);
+    gcu_allocator_free(alloc, rows->snapshot);
+  }
+  memset(rows, 0, sizeof *rows);
+}
+
+GDEFSTOR_Result gdefstor_model_copy_rows(GDEFSTOR_Store * store, void * txn,
+    const char * tenant, size_t tenant_len, const GDEFSTOR_Type * type,
+    uint64_t row, const char * source, size_t source_len,
+    const GDEFSTOR_CopyWant * copies, size_t count, GDEFSTOR_CopyRows * out) {
+  Engine e;
+  GDEFSTOR_ModelVisitor v;
+  size_t * idx = NULL;
+  size_t i;
+  GDEFSTOR_Result rc;
+  memset(out, 0, sizeof *out);
+  if (source_len > sizeof e.cur.source) {
+    return GDEFSTOR_ERR_CORRUPT;
+  }
+  memset(&e, 0, sizeof e);
+  e.alloc = store->alloc;
+  e.scanned = type;
+  e.have_cur = 1;
+  e.cur.row = row;
+  memcpy(e.cur.source, source, source_len);
+  e.cur.source_len = source_len;
+  memset(&v, 0, sizeof v);
+  v.ctx = &e;
+  v.item = on_item;
+  rc = store->model.items(store->model.ctx, txn, tenant, tenant_len, row, 0,
+      NULL, 0, &v);
+  for (i = 0; rc == GDEFSTOR_OK && i < e.cur.nitems; i++) {
+    const SItem * it = &e.cur.items[i];
+    if (it->group >= type->next_group ||
+        it->nvals > type->group_ncols[it->group]) {
+      rc = GDEFSTOR_ERR_CORRUPT;
+    }
+  }
+  if (rc == GDEFSTOR_OK) {
+    rc = gdefstor_model_sort(e.alloc, e.cur.nitems, snap_item_cmp,
+        e.cur.items, &idx);
+  }
+  for (i = 0; rc == GDEFSTOR_OK && i < count; i++) {
+    GDEFSTOR_QueryLanguage order[GDEFSTOR_QUERY_MAX_LANGUAGES];
+    View view;
+    size_t n = 0;
+    size_t at = 0;
+    size_t end;
+    for (end = 0; end <= copies[i].chain_len; end++) {
+      if (end == copies[i].chain_len || copies[i].chain[end] == ',') {
+        if (n == GDEFSTOR_QUERY_MAX_LANGUAGES || end == at) {
+          rc = GDEFSTOR_ERR_CORRUPT;
+          break;
+        }
+        order[n].tag = copies[i].chain + at;
+        order[n].len = end - at;
+        n += 1;
+        at = end + 1;
+      }
+    }
+    if (rc != GDEFSTOR_OK) {
+      break;
+    }
+    memset(&view, 0, sizeof view);
+    rc = view_build(&e, &e.cur, idx, order, n, &view);
+    if (rc == GDEFSTOR_OK) {
+      rc = keep_copy_rows(e.alloc, type, copies[i].number, &view, out);
+    }
+    view_release(e.alloc, &view);
+  }
+  gcu_allocator_free(e.alloc, idx);
+  if (rc == GDEFSTOR_OK) {
+    out->snapshot = gdefstor_mem(e.alloc, sizeof e.cur);
+    if (out->snapshot == NULL) {
+      rc = GDEFSTOR_ERR_OOM;
+    } else {
+      *(Snap *)out->snapshot = e.cur;
+    }
+  }
+  if (rc != GDEFSTOR_OK) {
+    snap_release(e.alloc, &e.cur);
+    gdefstor_model_copy_rows_release(e.alloc, out);
+  }
+  return rc;
+}
+
 static GDEFSTOR_Result flush(Engine * e) {
   GDEFSTOR_Result rc = GDEFSTOR_OK;
   if (!e->have_cur) {

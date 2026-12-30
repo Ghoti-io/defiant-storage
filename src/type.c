@@ -1316,6 +1316,10 @@ GDEFSTOR_Result gdefstor_type_declare(GDEFSTOR_Write * write,
   if (rc == GDEFSTOR_OK) {
     rc = store->model.type_store(store->model.ctx, txn, m.t,
         (const uint8_t *)text, text_len);
+    if (rc == GDEFSTOR_OK && gdefstor_model_has_copies(store)) {
+      /* A copy holds the fields declared now: a changed set is a new copy. */
+      rc = gdefstor_model_copies_sync(write, txn, m.t);
+    }
     if (rc != GDEFSTOR_OK) {
       rc = gdefstor_model_break(write, rc);
     }

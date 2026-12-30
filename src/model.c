@@ -276,6 +276,19 @@ GDEFSTOR_Result gdefstor_store_open(const GDEFSTOR_ModelBackend * model,
       return GDEFSTOR_ERR_INVALID;
     }
   }
+  /* Saved language copies are the nine together or not at all: a backend that
+   * kept a catalog it could not fill, or rows it could not purge, would answer
+   * a query from a copy nobody maintains. */
+  {
+    int n = (copy.copy_load != NULL) + (copy.copy_want != NULL) +
+            (copy.copy_tag != NULL) + (copy.copy_number != NULL) +
+            (copy.copy_put != NULL) + (copy.copy_remove != NULL) +
+            (copy.copy_records != NULL) + (copy.copy_write != NULL) +
+            (copy.copy_purge != NULL);
+    if (n != 0 && n != 9) {
+      return GDEFSTOR_ERR_INVALID;
+    }
+  }
   /* A blind row can be put back only where there is a blind table. */
   if (copy.blind_put != NULL && copy.blind_history == NULL) {
     return GDEFSTOR_ERR_INVALID;
@@ -293,6 +306,10 @@ int gdefstor_model_has_sys(const GDEFSTOR_Store * store) {
 
 int gdefstor_model_has_restore(const GDEFSTOR_Store * store) {
   return store != NULL && store->model.restore_revision != NULL;
+}
+
+int gdefstor_model_has_copies(const GDEFSTOR_Store * store) {
+  return store != NULL && store->model.copy_load != NULL;
 }
 
 int gdefstor_model_has_personal(const GDEFSTOR_Type * t) {
@@ -3102,6 +3119,22 @@ static GDEFSTOR_Result save_apply(Save * s, GDEFSTOR_Write * write, void * txn,
   }
   rc = write->store->model.apply(write->store->model.ctx, txn, &a);
   gcu_allocator_free(alloc, text);
+  if (rc == GDEFSTOR_OK && gdefstor_model_has_copies(write->store)) {
+    /* The copies, in the value's own transaction. */
+    GDEFSTOR_QueryLanguage * langs = (GDEFSTOR_QueryLanguage *)gdefstor_mem0(
+        alloc, (touched.n + 1) * sizeof *langs);
+    if (langs == NULL) {
+      rc = GDEFSTOR_ERR_OOM;
+    } else {
+      for (i = 0; i < touched.n; i++) {
+        langs[i].tag = touched.v[i].tag;
+        langs[i].len = touched.v[i].len;
+      }
+      rc = gdefstor_model_copies_saved(write, txn, s->type, s->e->row,
+          s->source, s->source_len, langs, touched.n);
+      gcu_allocator_free(alloc, langs);
+    }
+  }
   langs_release(&touched);
   if (rc != GDEFSTOR_OK) {
     return gdefstor_model_break(write, rc);
@@ -5809,6 +5842,9 @@ GDEFSTOR_Result gdefstor_model_rebuild(GDEFSTOR_Write * write) {
     return rc;
   }
   rc = store->model.rebuild(store->model.ctx, txn);
+  if (rc == GDEFSTOR_OK && gdefstor_model_has_copies(store)) {
+    rc = gdefstor_model_copies_rebuilt(write, txn);
+  }
   return rc == GDEFSTOR_OK ? rc : gdefstor_model_break(write, rc);
 }
 
@@ -6132,6 +6168,40 @@ static GDEFSTOR_Result dump_draft(void * ctx, const GDEFSTOR_ModelDraft * d) {
   return l->rc;
 }
 
+/* A copy is told by its chain, never its number. */
+static GDEFSTOR_Result dump_copy(void * ctx, const GDEFSTOR_ModelCopy * c) {
+  Lines * l = (Lines *)ctx;
+  l_str(l, "CP");
+  l_hex(l, c->type, c->type_len);
+  l_hex(l, c->chain, c->chain_len);
+  l_u64(l, (uint64_t)(c->ready != 0));
+  l_u64(l, c->ready ? 0 : c->cursor);
+  l_end(l);
+  return l->rc;
+}
+
+static GDEFSTOR_Result dump_copy_row(void * ctx, const GDEFSTOR_ModelCopy * c,
+    uint64_t row, const GDEFSTOR_ModelCopyRow * r) {
+  Lines * l = (Lines *)ctx;
+  size_t k = r->value_count;
+  size_t j;
+  l_str(l, "CR");
+  l_hex(l, c->type, c->type_len);
+  l_hex(l, c->chain, c->chain_len);
+  l_u64(l, row);
+  l_u64(l, r->group);
+  l_u64(l, r->item);
+  while (k > 0 && r->values[k - 1].type == 0) {
+    k -= 1;
+  }
+  l_u64(l, k);
+  for (j = 0; j < k; j++) {
+    l_value(l, &r->values[j]);
+  }
+  l_end(l);
+  return l->rc;
+}
+
 static GDEFSTOR_Result dump_blind(void * ctx, uint64_t row,
     const GDEFSTOR_ModelBlind * b) {
   Lines * l = (Lines *)ctx;
@@ -6228,8 +6298,12 @@ GDEFSTOR_Result gdefstor_model_dump(GDEFSTOR_Store * store,
     return rc;
   }
   if (out_text == NULL || out_len == NULL ||
-      (which != GDEFSTOR_MODEL_TRUTH && which != GDEFSTOR_MODEL_CURRENT)) {
+      (which != GDEFSTOR_MODEL_TRUTH && which != GDEFSTOR_MODEL_CURRENT &&
+          which != GDEFSTOR_MODEL_COPIES)) {
     return GDEFSTOR_ERR_INVALID;
+  }
+  if (which == GDEFSTOR_MODEL_COPIES && !gdefstor_model_has_copies(store)) {
+    return GDEFSTOR_ERR_UNSUPPORTED;
   }
   memset(&l, 0, sizeof l);
   l.alloc = store->alloc;
@@ -6241,6 +6315,8 @@ GDEFSTOR_Result gdefstor_model_dump(GDEFSTOR_Store * store,
   v.revision = dump_revision;
   v.item = dump_item;
   v.draft = dump_draft;
+  v.copy = dump_copy;
+  v.copy_row = dump_copy_row;
   if (gdefstor_model_has_blind(store)) {
     v.blind = dump_blind;
   }

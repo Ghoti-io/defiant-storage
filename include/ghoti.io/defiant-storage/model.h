@@ -60,6 +60,7 @@
 
 #include <ghoti.io/defiant-storage/macros.h>
 #include <ghoti.io/defiant-storage/core.h>
+#include <ghoti.io/defiant-storage/query.h>
 #include <ghoti.io/defiant-storage/store.h>
 #include <ghoti.io/defiant-storage/value.h>
 #include <stddef.h>
@@ -1588,12 +1589,113 @@ GDEFSTOR_API GDEFSTOR_Result gdefstor_model_outbox_parked(
  */
 GDEFSTOR_API GDEFSTOR_Result gdefstor_model_rebuild(GDEFSTOR_Write * write);
 
+/* ---- saved language copies ------------------------------------------------ */
+
+/**
+ * @brief The chains a tenant may want copies for, at most.
+ *
+ * A translatable field that is indexed also keeps a **copy**: for one fallback
+ * chain, the value a query with that order shows, one row for each shared item
+ * of the record. A backend's queries use a ready copy to filter and sort
+ * through an index, and otherwise resolve the fallback in the query. The
+ * answer is the same either way, so copies affect only how fast it comes.
+ *
+ * A copy is named by its **effective chain**: of a wanted chain, the tags some
+ * record of the type has a translation or its source in, with the trailing
+ * tags no record has a translation in cut off. A chain whose effective chain
+ * is empty shows every record's source, and needs no copy.
+ *
+ * The port keeps every copy in the transaction that writes the value: a save
+ * replaces the record's rows of every copy. A copy made for records already
+ * saved is **pending** until gdefstor_copies_build() has read them all, and
+ * only a **ready** copy is read. No personal value is ever in a copy.
+ */
+#define GDEFSTOR_COPIES_MAX_CHAINS 64
+
+/** One wanted fallback chain: 1 to ::GDEFSTOR_QUERY_MAX_LANGUAGES tags, as a
+ * query's fallback order has them. Borrowed for the call. */
+typedef struct GDEFSTOR_CopyChain {
+  const GDEFSTOR_QueryLanguage * languages; ///< The tags, first first.
+  size_t language_count;                    ///< How many.
+} GDEFSTOR_CopyChain;
+
+/** Entries of gdefstor_copies_get() or gdefstor_copies_state(). */
+typedef struct GDEFSTOR_CopyList GDEFSTOR_CopyList;
+
+/**
+ * @brief Say which chains the tenant wants copies for: 0 to
+ * ::GDEFSTOR_COPIES_MAX_CHAINS, replacing what it wanted before; 0 turns
+ * copies off.
+ *
+ * In the write: a copy no longer wanted is not read from the commit on, and
+ * its rows are purged by gdefstor_copies_build(). Wanting what is already
+ * wanted writes nothing.
+ *
+ * @return ::GDEFSTOR_OK; ::GDEFSTOR_ERR_INVALID for too many chains, a chain
+ *   of no tag or too many, or a bad tag; ::GDEFSTOR_ERR_UNSUPPORTED for a
+ *   backend that keeps no copies.
+ */
+GDEFSTOR_API GDEFSTOR_Result gdefstor_copies_set(GDEFSTOR_Write * write,
+    const GDEFSTOR_CopyChain * chains, size_t count);
+
+/** @brief The tenant's wanted chains, as of the last commit: entries with no
+ * type, in no particular order. Free with gdefstor_copies_free(). */
+GDEFSTOR_API GDEFSTOR_Result gdefstor_copies_get(GDEFSTOR_Store * store,
+    const char * tenant, size_t tenant_len, GDEFSTOR_CopyList ** out);
+
+/** @brief The tenant's copies, one entry for each type and effective chain,
+ * ready or pending, as of the last commit. Free with gdefstor_copies_free(). */
+GDEFSTOR_API GDEFSTOR_Result gdefstor_copies_state(GDEFSTOR_Store * store,
+    const char * tenant, size_t tenant_len, GDEFSTOR_CopyList ** out);
+
+/** @brief How many entries @p list has. */
+GDEFSTOR_API size_t gdefstor_copies_count(const GDEFSTOR_CopyList * list);
+
+/**
+ * @brief Entry @p index of @p list: its type (NULL with length 0 for a wanted
+ * chain), its chain as tags joined by `,`, and whether it is ready (1 for a
+ * wanted chain). The strings live as long as the list.
+ */
+GDEFSTOR_API GDEFSTOR_Result gdefstor_copies_entry(
+    const GDEFSTOR_CopyList * list, size_t index, const char ** out_type,
+    size_t * out_type_len, const char ** out_chain, size_t * out_chain_len,
+    int * out_ready);
+
+/** @brief Free a list; NULL is fine. */
+GDEFSTOR_API void gdefstor_copies_free(GDEFSTOR_CopyList * list);
+
+/**
+ * @brief Do one batch of the tenant's copy work, in a write of its own: purge
+ * the rows of up to @p max_records records of copies no longer wanted, or,
+ * when none is left to purge, build up to that many records into one pending
+ * copy, which is made ready when none remain.
+ *
+ * It waits for the tenant's open write as gdefstor_write_begin() does. On an
+ * engine that detects conflicts the batch, or a save that overlaps it, can
+ * fail with ::GDEFSTOR_ERR_BUSY; nothing of the failed one is written, and it
+ * is tried again. No library owns a loop: nothing is built until a host calls
+ * this until @p out_remaining is 0.
+ *
+ * @param out_remaining Nonzero while a copy is left to purge or to build.
+ * @return ::GDEFSTOR_OK; ::GDEFSTOR_ERR_INVALID (@p max_records 0 included);
+ *   ::GDEFSTOR_ERR_BUSY; ::GDEFSTOR_ERR_UNSUPPORTED for a backend that keeps
+ *   no copies; or a backend's error.
+ */
+GDEFSTOR_API GDEFSTOR_Result gdefstor_copies_build(GDEFSTOR_Store * store,
+    const char * tenant, size_t tenant_len, size_t max_records,
+    int * out_remaining);
+
 /** gdefstor_model_dump(): the truth (entities, states, revisions, every item
  * version with its language, declarations, drafts, blind rows, records,
  * counters, outbox rows). */
 #define GDEFSTOR_MODEL_TRUTH 1
 /** gdefstor_model_dump(): the derived data (current items, current state). */
 #define GDEFSTOR_MODEL_CURRENT 2
+/** gdefstor_model_dump(): the saved language copies, by chain: a line for
+ * each copy (ready, or pending with the last record row built) and one for
+ * each of its rows. ::GDEFSTOR_ERR_UNSUPPORTED for a backend that keeps
+ * none. */
+#define GDEFSTOR_MODEL_COPIES 3
 
 /**
  * @brief A canonical text of one tenant's stored rows, for checks and

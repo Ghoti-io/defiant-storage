@@ -51,6 +51,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 /* For the snapshot cases (snapshot.inc). */
@@ -5848,6 +5849,7 @@ TEST_F(ModelSweep, RandomHistoriesMatchAnIndependentModel) {
 /* Records, counters and the outbox (story S6a), in this namespace. */
 #include "system.inc"
 #include "language.inc"
+#include "copies.inc"
 #include "text.inc"
 #include "backend.inc"
 #include "snapshot.inc"

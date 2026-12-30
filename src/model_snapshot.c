@@ -2937,6 +2937,106 @@ static GDEFSTOR_Result restore_revisions(GDEFSTOR_Write * write, void * txn,
   return rc;
 }
 
+/* A language of a type already told to the backend in this import. */
+typedef struct SNoted {
+  const char * type;
+  size_t type_len;
+  const char * lang;
+  size_t lang_len;
+  int translated;
+  int source;
+} SNoted;
+
+typedef struct SNotes {
+  SNoted * v;
+  size_t n;
+  size_t cap;
+} SNotes;
+
+static GDEFSTOR_Result import_note(GDEFSTOR_Store * store, void * txn,
+    const GDEFSTOR_SnapModel * m, SNotes * notes, const SEnt * e,
+    const char * lang, size_t lang_len, int translated, int source) {
+  GDEFSTOR_ModelCopyTag tag;
+  SNoted * o;
+  size_t i;
+  for (i = 0; i < notes->n; i++) {
+    o = &notes->v[i];
+    if (same(o->type, o->type_len, e->type, e->type_len) &&
+        same(o->lang, o->lang_len, lang, lang_len)) {
+      break;
+    }
+  }
+  if (i < notes->n && notes->v[i].translated >= translated &&
+      notes->v[i].source >= source) {
+    return GDEFSTOR_OK;
+  }
+  if (i == notes->n) {
+    if (notes->n == notes->cap) {
+      size_t grown = notes->cap == 0 ? 16 : notes->cap * 2;
+      SNoted * next = (SNoted *)gcu_allocator_realloc(m->alloc, notes->v,
+          grown * sizeof *next);
+      if (next == NULL) {
+        return GDEFSTOR_ERR_OOM;
+      }
+      notes->v = next;
+      notes->cap = grown;
+    }
+    o = &notes->v[notes->n++];
+    memset(o, 0, sizeof *o);
+    o->type = e->type;
+    o->type_len = e->type_len;
+    o->lang = lang;
+    o->lang_len = lang_len;
+  }
+  o = &notes->v[i];
+  o->translated |= translated;
+  o->source |= source;
+  memset(&tag, 0, sizeof tag);
+  tag.language = lang;
+  tag.language_len = lang_len;
+  tag.translated = translated;
+  tag.source = source;
+  return store->model.copy_tag(store->model.copy_ctx, txn, e->type,
+      e->type_len, &tag);
+}
+
+/* An import writes revisions past the port's save: record the languages they
+ * were written in, and want no chain, the tenant's settings saying which
+ * after it. */
+static GDEFSTOR_Result import_copy_languages(GDEFSTOR_Store * store,
+    void * txn, const GDEFSTOR_SnapModel * m) {
+  SNotes notes;
+  size_t i;
+  GDEFSTOR_Result rc;
+  memset(&notes, 0, sizeof notes);
+  rc = store->model.copy_want(store->model.copy_ctx, txn, NULL, 0);
+  for (i = 0; rc == GDEFSTOR_OK && i < m->nents; i++) {
+    const SEnt * e = &m->ents[i];
+    uint64_t r;
+    if (e->nrev == 0) {
+      continue;
+    }
+    rc = import_note(store, txn, m, &notes, e, e->source, e->source_len, 0, 1);
+    for (r = 0; rc == GDEFSTOR_OK && r < e->nrev; r++) {
+      const SRev * sr = &m->revs[e->rev0 + r];
+      size_t at = 0;
+      size_t end;
+      for (end = 0; rc == GDEFSTOR_OK && end <= sr->langs_len; end++) {
+        if (end == sr->langs_len || sr->langs[end] == ',') {
+          if (end > at &&
+              !same(sr->langs + at, end - at, e->source, e->source_len)) {
+            rc = import_note(store, txn, m, &notes, e, sr->langs + at,
+                end - at, 1, 0);
+          }
+          at = end + 1;
+        }
+      }
+    }
+  }
+  gcu_allocator_free(m->alloc, notes.v);
+  return rc;
+}
+
 GDEFSTOR_Result gdefstor_snap_model_import(GDEFSTOR_Write * write,
     const GDEFSTOR_SnapModel * cm) {
   GDEFSTOR_SnapModel * m = (GDEFSTOR_SnapModel *)cm;
@@ -3049,6 +3149,9 @@ GDEFSTOR_Result gdefstor_snap_model_import(GDEFSTOR_Write * write,
     mo.failures = b->failures;
     mo.parked = b->parked;
     rc = store->model.restore_outbox(store->model.restore_ctx, txn, &mo);
+  }
+  if (rc == GDEFSTOR_OK && gdefstor_model_has_copies(store)) {
+    rc = import_copy_languages(store, txn, m);
   }
   if (rc != GDEFSTOR_OK) {
     return gdefstor_model_break(write, rc);
