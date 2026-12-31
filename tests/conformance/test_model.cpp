@@ -1759,6 +1759,8 @@ TEST_F(ModelBackendStamp, AnEmptyRecordStampIsCorrupt) {
   EXPECT_EQ(nullptr, zip);
 }
 
+/* The reference engine compiles no statement. */
+const int kNestedSweepLimited = 0;
 #include "nested.inc"
 
 /* ---- a backend that keeps no saved language copies ----------------------- */

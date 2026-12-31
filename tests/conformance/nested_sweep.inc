@@ -1289,10 +1289,11 @@ class ModelNestedSweep : public ModelNested {
           model.Rows(make.t.offset, make.t.limit, &total);
       Out got = Fetch(store, make.t);
       /* A backend that compiles a statement bounds its length, which a few of
-       * the widest trees pass. Only a few: the sweep compares the rest. */
+       * the widest trees pass. Only as many as it says: the sweep compares
+       * the rest. */
       if (got.rc == GDEFSTOR_ERR_LIMIT) {
         reached.limited++;
-        ASSERT_LE(reached.limited, 24);
+        ASSERT_LE(reached.limited, kNestedSweepLimited);
         continue;
       }
       ASSERT_EQ(GDEFSTOR_OK, got.rc);

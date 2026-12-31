@@ -356,8 +356,9 @@ GDEFSTOR_API GDEFSTOR_Result gdefstor_write_check(GDEFSTOR_Write * write,
  *
  * A definition that is saved uses this to learn what a run would refuse.
  *
- * @param write The write. It stays usable after ::GDEFSTOR_ERR_INVALID and
- *   ::GDEFSTOR_ERR_LIMIT; after any other failure it is broken.
+ * @param write The write. It stays usable after ::GDEFSTOR_ERR_INVALID,
+ *   ::GDEFSTOR_ERR_LIMIT, ::GDEFSTOR_ERR_UNSUPPORTED and
+ *   ::GDEFSTOR_ERR_OOM; after any other failure it is broken.
  * @param query The query, as gdefstor_nested_query() takes it.
  * @return ::GDEFSTOR_OK, or what gdefstor_nested_query() returns for a query it
  *   refuses: ::GDEFSTOR_ERR_INVALID, ::GDEFSTOR_ERR_LIMIT,

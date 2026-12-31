@@ -22,7 +22,9 @@
  * @file
  *
  * The nested query's conformance suite (nested_query.h). A backend that serves
- * the call includes this after model.inc, inside namespace model_conformance.
+ * the call includes this after model.inc, inside namespace model_conformance,
+ * and first defines `const int kNestedSweepLimited`: how many of the sweep's
+ * trees it may refuse with ERR_LIMIT, 0 for one that compiles no statement.
  * The named cases state literal rows; the sweep checks seeded data, trees and
  * predicates against a model that reads one record at a time and takes each
  * `where` verdict from gdefstor_entity_query().
