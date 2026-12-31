@@ -21,10 +21,9 @@
 /**
  * @file
  *
- * Records, counters and the outbox in the entity write (model.h; spine AD-31,
- * AD-33; story S6a): part of the entity conformance suite, included by
- * model.inc inside its namespace, so every backend runs it. The rules are the
- * story's: one write commits an entity save, a record, a counter and an outbox
+ * Records, counters and the outbox in the entity write (model.h): part of the
+ * entity conformance suite, included by model.inc inside its namespace, so
+ * every backend runs it. The rules: one write commits an entity save, a record, a counter and an outbox
  * row together or none of them; a counter never hands a value out twice, an
  * aborted write's value included; a stream is claimed in order and by one live
  * lease at a time; a parked row is counted, never claimed and never deleted;
