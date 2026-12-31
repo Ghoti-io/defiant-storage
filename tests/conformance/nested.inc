@@ -264,7 +264,8 @@ inline std::string Show(const GDEFSTOR_Value & v, const char * lang,
   return s;
 }
 
-inline Out Fetch(GDEFSTOR_Store * store, const Tree & t) {
+/* The query of @p t, in @p chain's languages. */
+inline GDEFSTOR_NestedQuery QueryOf(const Tree & t, Chain & chain) {
   GDEFSTOR_NestedQuery q;
   std::memset(&q, 0, sizeof q);
   q.size = sizeof q;
@@ -272,13 +273,18 @@ inline Out Fetch(GDEFSTOR_Store * store, const Tree & t) {
   q.node_count = t.nodes.size();
   q.columns = t.cols.empty() ? nullptr : t.cols.data();
   q.column_count = t.cols.size();
-  Chain chain(t.lang.c_str());
   q.languages = chain.data();
   q.language_count = chain.size();
   q.offset = t.offset;
   q.limit = t.limit;
   q.row_budget = t.budget;
   q.skip_total = t.skip;
+  return q;
+}
+
+inline Out Fetch(GDEFSTOR_Store * store, const Tree & t) {
+  Chain chain(t.lang.c_str());
+  GDEFSTOR_NestedQuery q = QueryOf(t, chain);
   Out out;
   GDEFSTOR_NestedResult * r = nullptr;
   out.rc = gdefstor_nested_query(store, kTenant, 2, &q, &r);
@@ -1042,6 +1048,96 @@ TEST_F(ModelNested, ATestColumnAnswersForEachRow) {
                 "1 2.2/2: 2=y@en 4=F", "2: 0=two@en 1=bob 3=T",
                 "2 2.1/1: 2=y@en 4=F"}),
       Fetch(store, t).rows);
+}
+
+/* What gdefstor_write_nested_check() says of @p t in @p w. */
+inline GDEFSTOR_Result CheckNested(GDEFSTOR_Write * w, const Tree & t) {
+  Chain chain(t.lang.c_str());
+  GDEFSTOR_NestedQuery q = QueryOf(t, chain);
+  return gdefstor_write_nested_check(w, &q);
+}
+
+/* Thirty-three row nodes, the base and thirty-two lists, each with eight test
+ * columns and a column of its own: more than 256 columns, and in a backend that
+ * shares result columns between nodes, of several types at once. */
+inline void WideTree(Tree & t, size_t lists) {
+  t.Base(kPost);
+  for (size_t i = 0; i < lists; i++) {
+    t.Items(0, "tags");
+  }
+  for (size_t n = 0; n <= lists; n++) {
+    for (int k = 0; k < 8; k++) {
+      t.Test(n, {t.Eq(t.q.Field("title"), k % 2 == 0 ? "one" : "two")});
+    }
+    if (n == 0) {
+      t.Col(t.F(0, "title"));
+      t.Col(t.F(0, "date"));
+    } else if (n % 2 == 0) {
+      t.Col(t.F(n, ""));
+    }
+  }
+}
+
+TEST_F(ModelNested, ThirtyThreeRowNodesWithEightTestsEach) {
+  Blog();
+  Tree t;
+  WideTree(t, 32);
+  ASSERT_EQ(282u, t.cols.size());
+  t.limit = 1;
+  Out out = Fetch(store, t);
+  ASSERT_EQ(GDEFSTOR_OK, out.rc);
+  /* One base row, then p1's two tags under each list. */
+  ASSERT_EQ(1u + 32u * 2u, out.rows.size());
+  for (const std::string & row : out.rows) {
+    EXPECT_EQ(4u, static_cast<size_t>(std::count(row.begin(), row.end(), 'T')))
+        << row;
+    EXPECT_EQ(4u, static_cast<size_t>(std::count(row.begin(), row.end(), 'F')))
+        << row;
+  }
+  ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
+    return CheckNested(w, t);
+  }));
+}
+
+TEST_F(ModelNested, TheMostColumnsAreAnsweredAndOneMoreIsOverTheLimit) {
+  Blog();
+  Tree t;
+  t.Base(kPost);
+  for (size_t i = 0; i < GDEFSTOR_NESTED_MAX_COLUMNS; i++) {
+    t.Col(t.F(0, "title"));
+  }
+  Out out = Fetch(store, t);
+  ASSERT_EQ(GDEFSTOR_OK, out.rc);
+  EXPECT_EQ(3u, out.rows.size());
+  t.Col(t.F(0, "title"));
+  EXPECT_EQ(GDEFSTOR_ERR_LIMIT, Fetch(store, t).rc);
+}
+
+TEST_F(ModelNested, ACheckAnswersAsARunWouldAndLeavesTheWriteUsable) {
+  Blog();
+  GDEFSTOR_Write * w = nullptr;
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_write_begin(store, kTenant, 2, nullptr, &w));
+  Tree good;
+  BlogTree(good);
+  EXPECT_EQ(GDEFSTOR_OK, CheckNested(w, good));
+  Tree bad;
+  BlogTree(bad);
+  bad.Sort(0, {{bad.F(3, "label"), false}});
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, CheckNested(w, bad));
+  Tree wide;
+  WideTree(wide, GDEFSTOR_NESTED_MAX_LISTS + 1);
+  EXPECT_EQ(GDEFSTOR_ERR_LIMIT, CheckNested(w, wide));
+  /* A type this write declares is there for its own check. */
+  SpecHolder late("nq.late", {F("name", GDEFSTOR_FIELD_TEXT)});
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_type_declare(w, &late.spec));
+  Tree fresh;
+  fresh.Base("nq.late");
+  fresh.Col(fresh.F(0, "name"));
+  EXPECT_EQ(GDEFSTOR_OK, CheckNested(w, fresh));
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, Fetch(store, fresh).rc);
+  EXPECT_EQ(GDEFSTOR_OK, CheckNested(w, good));
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_write_commit(w));
+  EXPECT_EQ(GDEFSTOR_OK, Fetch(store, fresh).rc);
 }
 
 TEST_F(ModelNested, APageSaysItsTotalUnlessAskedNotTo) {

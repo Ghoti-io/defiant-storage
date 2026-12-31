@@ -395,6 +395,49 @@ TEST_F(ModelCounters, TheFirstValueIsOneAndEachNextIsOneMore) {
   EXPECT_EQ(3u, Peek("core.epoch"));
 }
 
+TEST_F(ModelCounters, ManyAreReadInOneCallAsEachIsAlone) {
+  ASSERT_EQ(GDEFSTOR_OK, InWrite([&](GDEFSTOR_Write * w) {
+    Next(w, "c.a");
+    Next(w, "c.b");
+    Next(w, "c.b");
+    return GDEFSTOR_OK;
+  }));
+  const char * names[] = {"c.b", "c.none", "c.a", "c.b"};
+  const size_t lens[] = {3, 6, 3, 3};
+  uint64_t v[4] = {9, 9, 9, 9};
+  ASSERT_EQ(GDEFSTOR_OK,
+      gdefstor_counter_peek_many(store, kTenant, 2, names, lens, 4, v));
+  EXPECT_EQ(2u, v[0]);
+  EXPECT_EQ(0u, v[1]);
+  EXPECT_EQ(1u, v[2]);
+  EXPECT_EQ(2u, v[3]);
+  EXPECT_EQ(GDEFSTOR_OK, gdefstor_counter_peek_many(store, kTenant, 2, nullptr,
+      nullptr, 0, nullptr));
+  const char * bad[] = {"c.a", "a b"};
+  const size_t bad_lens[] = {3, 3};
+  uint64_t kept[2] = {7, 7};
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID,
+      gdefstor_counter_peek_many(store, kTenant, 2, bad, bad_lens, 2, kept));
+  EXPECT_EQ(7u, kept[0]);
+  /* More names than one statement of the smallest engine may bind. */
+  std::vector<std::string> many;
+  for (int i = 0; i < 1500; i++) {
+    many.push_back("c.n" + std::to_string(i));
+  }
+  many.push_back("c.b");
+  std::vector<const char *> p;
+  std::vector<size_t> n;
+  for (const auto & s : many) {
+    p.push_back(s.data());
+    n.push_back(s.size());
+  }
+  std::vector<uint64_t> got(many.size(), 9);
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_counter_peek_many(store, kTenant, 2, p.data(),
+      n.data(), many.size(), got.data()));
+  EXPECT_EQ(0u, got[0]);
+  EXPECT_EQ(2u, got.back());
+}
+
 /* The value an aborted write took is never taken again: the next write takes
  * the one after it, and a peek still reads the last commit. */
 TEST_F(ModelCounters, AnAbortedWritesValueIsSkippedNotReused) {

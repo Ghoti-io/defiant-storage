@@ -560,7 +560,9 @@ personal data is a personal field of an entity.
 **Counters** are named, per tenant, and monotonic. `gdefstor_counter_next()`
 takes the counter's value plus one and stores it in the write; the first
 value is 1; `gdefstor_counter_peek()` reads the last committed value (0 for
-none). A value is never handed out twice: a write that took a value and then
+none), and `gdefstor_counter_peek_many()` reads many in one call, from one
+state and in a number of reads that does not grow with their number where the
+backend has `counter_get_many`. A value is never handed out twice: a write that took a value and then
 aborted (an abort, a broken write, a failed commit) leaves the value taken,
 so the next write takes the one after it and committed values may have gaps.
 A backend keeps a floor apart from the committed value for this.
@@ -784,7 +786,11 @@ the last commit. `query` must answer exactly as `gdefstor_model_scan()`, the
 reference engine, which a backend with no engine of its own calls from its
 `query` (the memory backend does). `nested_query` is required too and called
 with `nested_ctx`; it must answer exactly as `gdefstor_model_nested_scan()`, which
-a backend without an engine of its own calls from it. The struct has one size,
+a backend without an engine of its own calls from it. `nested_check`,
+optional and called with `nested_ctx`, answers whether a run of a checked plan
+would be refused, reading types as the write's transaction sees them and no
+data; `counter_get_many`, optional and called with `sys_ctx`, reads many
+counters of one committed state. The struct has one size,
 `sizeof(GDEFSTOR_ModelBackend)`, which `size` says; a backend that says
 another is refused at open (AD-34: no size steps before the suite's first
 release). The members past the required ones are optional, each family

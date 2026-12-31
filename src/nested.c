@@ -83,7 +83,7 @@ static GDEFSTOR_Result load_type(Port * p, const char * name, size_t len,
     p->types = next;
     p->captypes = grown;
   }
-  rc = gdefstor_model_type_load(p->c.store, NULL, p->c.tenant,
+  rc = gdefstor_model_type_load(p->c.store, p->c.txn, p->c.tenant,
       p->c.tenant_len, name, len, &t);
   if (rc != GDEFSTOR_OK) {
     return rc;
@@ -918,7 +918,64 @@ static int rows_ok(const Port * p, const GDEFSTOR_ModelNestedHits * h) {
   return base == want;
 }
 
-/* ---- the entry point ------------------------------------------------------ */
+/* ---- the entry points ----------------------------------------------------- */
+
+static void port_release(Port * p) {
+  size_t i;
+  check_release(&p->c);
+  for (i = 0; i < p->ntypes; i++) {
+    gdefstor_type_free(p->types[i]);
+  }
+  gcu_allocator_free(p->c.store->alloc, p->types);
+  gcu_allocator_free(p->c.store->alloc, p->info);
+}
+
+static void plan_of(const Port * p, GDEFSTOR_ModelNestedPlan * plan) {
+  memset(plan, 0, sizeof *plan);
+  plan->alloc = p->c.store->alloc;
+  plan->query = p->q;
+  plan->types = (const GDEFSTOR_Type * const *)p->types;
+  plan->type_count = p->ntypes;
+}
+
+GDEFSTOR_Result gdefstor_write_nested_check(GDEFSTOR_Write * write,
+    const GDEFSTOR_NestedQuery * query) {
+  Port p;
+  GDEFSTOR_ModelNestedPlan plan;
+  GDEFSTOR_Store * store;
+  void * txn = NULL;
+  GDEFSTOR_Result rc;
+  if (write == NULL || !write->alive || write->store == NULL ||
+      query == NULL || query->size != sizeof(GDEFSTOR_NestedQuery)) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  store = write->store;
+  rc = gdefstor_model_ready(store);
+  if (rc == GDEFSTOR_OK) {
+    rc = gdefstor_model_txn(write, &txn);
+  }
+  if (rc != GDEFSTOR_OK) {
+    return rc;
+  }
+  memset(&p, 0, sizeof p);
+  p.q = query;
+  p.c.store = store;
+  p.c.tenant = write->tenant;
+  p.c.tenant_len = write->tenant_len;
+  p.c.txn = txn;
+  rc = check_query(&p);
+  if (rc == GDEFSTOR_OK && store->model.nested_check != NULL) {
+    plan_of(&p, &plan);
+    rc = store->model.nested_check(store->model.nested_ctx, txn, &plan);
+    if (rc != GDEFSTOR_OK && rc != GDEFSTOR_ERR_LIMIT &&
+        rc != GDEFSTOR_ERR_INVALID && rc != GDEFSTOR_ERR_UNSUPPORTED &&
+        rc != GDEFSTOR_ERR_OOM) {
+      rc = gdefstor_model_break(write, rc);
+    }
+  }
+  port_release(&p);
+  return rc;
+}
 
 GDEFSTOR_Result gdefstor_nested_query(GDEFSTOR_Store * store,
     const char * tenant, size_t tenant_len, const GDEFSTOR_NestedQuery * query,
@@ -927,7 +984,6 @@ GDEFSTOR_Result gdefstor_nested_query(GDEFSTOR_Store * store,
   GDEFSTOR_ModelNestedPlan plan;
   GDEFSTOR_NestedResult * r = NULL;
   GDEFSTOR_Result rc;
-  size_t i;
   if (store == NULL || query == NULL || out_result == NULL ||
       query->size != sizeof(GDEFSTOR_NestedQuery)) {
     return GDEFSTOR_ERR_INVALID;
@@ -954,11 +1010,7 @@ GDEFSTOR_Result gdefstor_nested_query(GDEFSTOR_Store * store,
   if (rc == GDEFSTOR_OK) {
     r->alloc = store->alloc;
     r->has_total = !query->skip_total;
-    memset(&plan, 0, sizeof plan);
-    plan.alloc = store->alloc;
-    plan.query = query;
-    plan.types = (const GDEFSTOR_Type * const *)p.types;
-    plan.type_count = p.ntypes;
+    plan_of(&p, &plan);
     rc = store->model.nested_query(store->model.nested_ctx, tenant, tenant_len,
         &plan, &r->hits);
     if (r->hits.rows != NULL && r->hits.column_count != query->column_count) {
@@ -976,12 +1028,7 @@ GDEFSTOR_Result gdefstor_nested_query(GDEFSTOR_Store * store,
   } else {
     gdefstor_nested_result_free(r);
   }
-  check_release(&p.c);
-  for (i = 0; i < p.ntypes; i++) {
-    gdefstor_type_free(p.types[i]);
-  }
-  gcu_allocator_free(store->alloc, p.types);
-  gcu_allocator_free(store->alloc, p.info);
+  port_release(&p);
   return rc;
 }
 

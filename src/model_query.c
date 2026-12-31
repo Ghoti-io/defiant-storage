@@ -251,7 +251,7 @@ GDEFSTOR_Result check_node(Check * c, const GDEFSTOR_QueryNode * n,
         n->exists_type == NULL) {
       return GDEFSTOR_ERR_INVALID;
     }
-    rc = gdefstor_model_type_load(c->store, NULL, c->tenant, c->tenant_len,
+    rc = gdefstor_model_type_load(c->store, c->txn, c->tenant, c->tenant_len,
         n->exists_type, n->exists_type_len, &inner);
     if (rc != GDEFSTOR_OK) {
       return rc;

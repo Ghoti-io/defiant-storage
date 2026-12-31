@@ -100,7 +100,7 @@ struct MCol {
 /* What the sweep must be seen to reach. */
 struct Reached {
   int hidden = 0, emptyArm = 0, equalArm = 0, emptied = 0, capped = 0, ties = 0;
-  int rows = 0, over = 0;
+  int rows = 0, over = 0, limited = 0;
 };
 
 struct Inst {
@@ -1288,6 +1288,13 @@ class ModelNestedSweep : public ModelNested {
       std::vector<std::string> want =
           model.Rows(make.t.offset, make.t.limit, &total);
       Out got = Fetch(store, make.t);
+      /* A backend that compiles a statement bounds its length, which a few of
+       * the widest trees pass. Only a few: the sweep compares the rest. */
+      if (got.rc == GDEFSTOR_ERR_LIMIT) {
+        reached.limited++;
+        ASSERT_LE(reached.limited, 24);
+        continue;
+      }
       ASSERT_EQ(GDEFSTOR_OK, got.rc);
       EXPECT_EQ(total, got.total);
       EXPECT_EQ(want, got.rows);

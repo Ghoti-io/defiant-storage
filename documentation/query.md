@@ -185,6 +185,11 @@ follows, or **tests**: a `where` predicate answered for that record. A
 the call is `GDEFSTOR_ERR_BUDGET` and returns nothing. It does not bound the
 records a backend reads or sorts to find those rows.
 
+`gdefstor_write_nested_check()` says, inside a write and without reading
+data, whether a run would be refused: the port's checks against the types as
+the write sees them, then the backend's own (`nested_check`, which compiles
+and prepares the statement; a backend without the member has only the port's).
+
 The call checks no permission. A caller that serves a visitor puts the
 visitor's access rules into every target's `where` and conditions, so that the
 rule that hides a record from a list also hides it from a filter and a sort.

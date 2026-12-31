@@ -63,6 +63,7 @@ typedef struct Check {
   GDEFSTOR_Store * store;
   const char * tenant;
   size_t tenant_len;
+  void * txn; /* types are read as this sees them; NULL: the last commit */
   const GDEFSTOR_Type * outer;
   const GDEFSTOR_Type ** exists; /* one per EXISTS, depth first */
   size_t nexists;

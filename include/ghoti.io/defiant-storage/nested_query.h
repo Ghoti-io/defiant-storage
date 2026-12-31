@@ -228,7 +228,7 @@ extern "C" {
 /** Nodes of one query. */
 #define GDEFSTOR_NESTED_MAX_NODES 512
 /** Columns. */
-#define GDEFSTOR_NESTED_MAX_COLUMNS 256
+#define GDEFSTOR_NESTED_MAX_COLUMNS 512
 /** Listed lists, node 0 not counted. */
 #define GDEFSTOR_NESTED_MAX_LISTS 32
 /** Listed lists one under another, and the pairs of a row. */

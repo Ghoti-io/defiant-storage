@@ -821,6 +821,22 @@ typedef struct GDEFSTOR_ModelBackend {
   GDEFSTOR_Result (*copy_purge)(void * copy_ctx, void * txn,
       const GDEFSTOR_Type * type, uint64_t number, size_t max,
       size_t * out_purged, int * out_more);
+  /* ---- checks and batches: each optional, NULL meaning what it says ------ */
+  /** Say whether a run of @p plan would be refused by the engine, running no
+   * data statement: ::GDEFSTOR_OK, ::GDEFSTOR_ERR_LIMIT and whatever else a
+   * run would answer before it reads rows. The types are read as @p txn sees
+   * them. Called with @ref nested_ctx, after the port has checked the plan.
+   * @p txn stays usable after ::GDEFSTOR_ERR_LIMIT. NULL: the port's checks
+   * are all there is. */
+  GDEFSTOR_Result (*nested_check)(void * nested_ctx, void * txn,
+      const GDEFSTOR_ModelNestedPlan * plan);
+  /** The committed values of @p count counters of @p kind, 0 for one never
+   * advanced, all of one committed state, into @p out_values (zeroed by the
+   * port). Called with @ref sys_ctx. NULL: the port asks `counter_get` for
+   * each, which may answer from more than one state. */
+  GDEFSTOR_Result (*counter_get_many)(void * sys_ctx, const char * tenant,
+      size_t tenant_len, int kind, const char * const * names,
+      const size_t * name_lens, size_t count, uint64_t * out_values);
 } GDEFSTOR_ModelBackend;
 
 /**

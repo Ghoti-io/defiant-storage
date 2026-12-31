@@ -482,6 +482,55 @@ GDEFSTOR_Result gdefstor_counter_peek(GDEFSTOR_Store * store,
   return rc;
 }
 
+GDEFSTOR_Result gdefstor_counter_peek_many(GDEFSTOR_Store * store,
+    const char * tenant, size_t tenant_len, const char * const * names,
+    const size_t * name_lens, size_t count, uint64_t * out_values) {
+  uint64_t * v;
+  size_t i;
+  GDEFSTOR_Result rc = read_ready(store, tenant, tenant_len);
+  if (rc != GDEFSTOR_OK) {
+    return rc;
+  }
+  if (count != 0 &&
+      (names == NULL || name_lens == NULL || out_values == NULL)) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  for (i = 0; i < count; i++) {
+    if (!name_ok(names[i], name_lens[i])) {
+      return GDEFSTOR_ERR_INVALID;
+    }
+  }
+  if (count == 0) {
+    return GDEFSTOR_OK;
+  }
+  if (count > SIZE_MAX / sizeof *v) {
+    return GDEFSTOR_ERR_OOM;
+  }
+  v = (uint64_t *)gdefstor_mem0(store->alloc, count * sizeof *v);
+  if (v == NULL) {
+    return GDEFSTOR_ERR_OOM;
+  }
+  if (store->model.counter_get_many != NULL) {
+    rc = store->model.counter_get_many(store->model.sys_ctx, tenant,
+        tenant_len, GDEFSTOR_MODEL_COUNTER, names, name_lens, count, v);
+  } else {
+    for (i = 0; rc == GDEFSTOR_OK && i < count; i++) {
+      rc = store->model.counter_get(store->model.sys_ctx, tenant, tenant_len,
+          GDEFSTOR_MODEL_COUNTER, names[i], name_lens[i], &v[i]);
+    }
+  }
+  for (i = 0; rc == GDEFSTOR_OK && i < count; i++) {
+    if (v[i] > (uint64_t)INT64_MAX) {
+      rc = GDEFSTOR_ERR_CORRUPT;
+    }
+  }
+  if (rc == GDEFSTOR_OK) {
+    memcpy(out_values, v, count * sizeof *v);
+  }
+  gcu_allocator_free(store->alloc, v);
+  return rc;
+}
+
 /* ---- the outbox ---------------------------------------------------------- */
 
 static int format_ok(const char * p, size_t n) {

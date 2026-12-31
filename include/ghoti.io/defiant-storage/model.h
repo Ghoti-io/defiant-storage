@@ -60,6 +60,7 @@
 
 #include <ghoti.io/defiant-storage/macros.h>
 #include <ghoti.io/defiant-storage/core.h>
+#include <ghoti.io/defiant-storage/nested_query.h>
 #include <ghoti.io/defiant-storage/query.h>
 #include <ghoti.io/defiant-storage/store.h>
 #include <ghoti.io/defiant-storage/value.h>
@@ -346,6 +347,24 @@ GDEFSTOR_API GDEFSTOR_Result gdefstor_write_type_get(GDEFSTOR_Write * write,
  */
 GDEFSTOR_API GDEFSTOR_Result gdefstor_write_check(GDEFSTOR_Write * write,
     char * reason, size_t cap);
+
+/**
+ * @brief Would gdefstor_nested_query() answer @p query for this tenant: the
+ * port's checks against the types as this write sees them, then the backend's
+ * own, which compiles and prepares it where it has a statement to compile. No
+ * data is read.
+ *
+ * A definition that is saved uses this to learn what a run would refuse.
+ *
+ * @param write The write. It stays usable after ::GDEFSTOR_ERR_INVALID and
+ *   ::GDEFSTOR_ERR_LIMIT; after any other failure it is broken.
+ * @param query The query, as gdefstor_nested_query() takes it.
+ * @return ::GDEFSTOR_OK, or what gdefstor_nested_query() returns for a query it
+ *   refuses: ::GDEFSTOR_ERR_INVALID, ::GDEFSTOR_ERR_LIMIT,
+ *   ::GDEFSTOR_ERR_UNSUPPORTED, ::GDEFSTOR_ERR_OOM, or a backend's error.
+ */
+GDEFSTOR_API GDEFSTOR_Result gdefstor_write_nested_check(GDEFSTOR_Write * write,
+    const GDEFSTOR_NestedQuery * query);
 
 /** @brief Release a declaration. NULL is ignored. */
 GDEFSTOR_API void gdefstor_type_free(GDEFSTOR_Type * type);
@@ -1449,6 +1468,20 @@ GDEFSTOR_API GDEFSTOR_Result gdefstor_counter_next(GDEFSTOR_Write * write,
 GDEFSTOR_API GDEFSTOR_Result gdefstor_counter_peek(GDEFSTOR_Store * store,
     const char * tenant, size_t tenant_len, const char * name,
     size_t name_len, uint64_t * out_value);
+
+/**
+ * @brief gdefstor_counter_peek() of @p count counters in one call, which a
+ * backend with a batched read answers from one committed state in a number of
+ * reads that does not grow with @p count.
+ *
+ * @param names The counters' names, @p name_lens their lengths.
+ * @param out_values Receives @p count values, in order, only on success.
+ * @return ::GDEFSTOR_OK (also for @p count 0), or what
+ *   gdefstor_counter_peek() returns.
+ */
+GDEFSTOR_API GDEFSTOR_Result gdefstor_counter_peek_many(GDEFSTOR_Store * store,
+    const char * tenant, size_t tenant_len, const char * const * names,
+    const size_t * name_lens, size_t count, uint64_t * out_values);
 
 /**
  * @brief Append an outbox row to @p stream in this write (AD-33): work that
