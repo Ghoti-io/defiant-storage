@@ -628,6 +628,9 @@ tenant that holds anything (`GDEFSTOR_ERR_INVALID`), a snapshot or member at
 another version than 1 (`GDEFSTOR_ERR_UNSUPPORTED`), a store that cannot hold
 an entity part (`GDEFSTOR_ERR_UNSUPPORTED`) and any member that is not what an
 export writes (`GDEFSTOR_ERR_CORRUPT`), and writes nothing when it refuses.
+`gdefstor_snapshot_import_with_record()` also puts one record of the caller's
+in the same write, so that a mark about the import (core's rewrite mark) is
+there exactly when the imported data is.
 
 ## Derived data
 

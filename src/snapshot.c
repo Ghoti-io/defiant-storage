@@ -777,7 +777,8 @@ static GDEFSTOR_Result check_format(const char * text, size_t len, Why * why) {
 
 static GDEFSTOR_Result import_zip(GDEFSTOR_Store * store,
     const char * tenant, size_t tenant_len, const uint8_t * bytes, size_t len,
-    const GDEFSTOR_Limits * limits, Why * why) {
+    const GDEFSTOR_Limits * limits, const GDEFSTOR_SnapshotRecord * record,
+    Why * why) {
   GDEFSTOR_Limits cap;
   SnapMem * mems = NULL;
   size_t count = 0;
@@ -950,10 +951,18 @@ static GDEFSTOR_Result import_zip(GDEFSTOR_Store * store,
   }
   if (rc == GDEFSTOR_OK && !gdefstor_snap_model_none(sm)) {
     rc = gdefstor_snap_model_import(write, sm);
-    if (rc == GDEFSTOR_OK) {
-      rc = gdefstor_write_commit(write);
-      write = NULL;
-    }
+  }
+  /* The caller's record goes in the same write, after the snapshot's own
+   * records, so that it is there exactly when the import is. */
+  if (rc == GDEFSTOR_OK && record != NULL) {
+    rc = gdefstor_record_put(write, record->ns, record->ns_len, record->key,
+        record->key_len, record->schema, record->schema_len, record->bytes,
+        record->len);
+  }
+  if (rc == GDEFSTOR_OK &&
+      (!gdefstor_snap_model_none(sm) || record != NULL)) {
+    rc = gdefstor_write_commit(write);
+    write = NULL;
   }
   if (write != NULL) {
     gdefstor_write_abort(write);
@@ -972,13 +981,22 @@ done:
 GDEFSTOR_Result gdefstor_snapshot_import(GDEFSTOR_Store * store,
     const char * tenant, size_t tenant_len, const uint8_t * bytes, size_t len,
     const GDEFSTOR_Limits * limits) {
-  return import_zip(store, tenant, tenant_len, bytes, len, limits, NULL);
+  return import_zip(store, tenant, tenant_len, bytes, len, limits, NULL,
+      NULL);
 }
 
 GDEFSTOR_Result gdefstor_snapshot_import_explain(GDEFSTOR_Store * store,
     const char * tenant, size_t tenant_len, const uint8_t * bytes, size_t len,
     const GDEFSTOR_Limits * limits, char ** out_reason,
     size_t * out_reason_len) {
+  return gdefstor_snapshot_import_with_record(store, tenant, tenant_len, bytes,
+      len, limits, NULL, out_reason, out_reason_len);
+}
+
+GDEFSTOR_Result gdefstor_snapshot_import_with_record(GDEFSTOR_Store * store,
+    const char * tenant, size_t tenant_len, const uint8_t * bytes, size_t len,
+    const GDEFSTOR_Limits * limits, const GDEFSTOR_SnapshotRecord * record,
+    char ** out_reason, size_t * out_reason_len) {
   Why why;
   GDEFSTOR_Result rc;
   if (out_reason == NULL || out_reason_len == NULL) {
@@ -986,12 +1004,13 @@ GDEFSTOR_Result gdefstor_snapshot_import_explain(GDEFSTOR_Store * store,
   }
   *out_reason = NULL;
   *out_reason_len = 0;
-  if (store == NULL) {
+  if (store == NULL || (record != NULL && record->size != sizeof *record)) {
     return GDEFSTOR_ERR_INVALID;
   }
   memset(&why, 0, sizeof why);
   why.alloc = store->alloc;
-  rc = import_zip(store, tenant, tenant_len, bytes, len, limits, &why);
+  rc = import_zip(store, tenant, tenant_len, bytes, len, limits, record,
+      &why);
   if (rc == GDEFSTOR_OK) {
     gcu_allocator_free(store->alloc, why.text);
     return rc;

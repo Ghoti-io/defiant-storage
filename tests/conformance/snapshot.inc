@@ -703,6 +703,81 @@ TEST_F(ModelSnapshot, TheTimeTakenAndTheLedgerAreReadBack) {
 
 /* A tenant with no entity truth exports no entity member, and a snapshot of
  * one imports into an empty tenant as nothing. */
+/* A record of the caller's is written with the import: it replaces the
+ * snapshot's own of that name, it is there for a snapshot with no entity
+ * part too, and a refused import leaves none. */
+TEST_F(ModelSnapshot, AnImportCarriesTheCallersRecord) {
+  GDEFSTOR_Store * src = nullptr;
+  ASSERT_EQ(GDEFSTOR_OK, ModelOpen(&src, nullptr));
+  auto exported = [&](GDEFSTOR_Store * from) {
+    return snapshot_fixture::Export(from, kTenant);
+  };
+  const std::string empty = exported(src);
+  ASSERT_EQ(GDEFSTOR_OK, snapshot_fixture::Populate(src, kTenant, true));
+  const std::string full = exported(src);
+  GDEFSTOR_SnapshotRecord record = {sizeof record, "core.mark", 9, "k", 1,
+      "core/1", 6, reinterpret_cast<const uint8_t *>("new"), 3};
+  auto import = [&](GDEFSTOR_Store * into, const std::string & zip,
+                    const GDEFSTOR_SnapshotRecord * r) {
+    char * why = nullptr;
+    size_t why_len = 0;
+    GDEFSTOR_Result rc = gdefstor_snapshot_import_with_record(into, kTenant, 2,
+        reinterpret_cast<const uint8_t *>(zip.data()), zip.size(), nullptr, r,
+        &why, &why_len);
+    gdefstor_bytes_free(nullptr, why);
+    return rc;
+  };
+  auto read = [&](GDEFSTOR_Store * from) {
+    int found = 0;
+    uint8_t * bytes = nullptr;
+    size_t len = 0;
+    EXPECT_EQ(GDEFSTOR_OK, gdefstor_record_get(from, kTenant, 2, "core.mark",
+        9, "k", 1, &found, &bytes, &len, nullptr, nullptr));
+    std::string out = found
+        ? std::string(reinterpret_cast<const char *>(bytes), len)
+        : std::string("-");
+    gdefstor_bytes_free(nullptr, bytes);
+    return out;
+  };
+  for (const std::string * zip : {&empty, &full}) {
+    GDEFSTOR_Store * dst = nullptr;
+    ASSERT_EQ(GDEFSTOR_OK, ModelOpen(&dst, nullptr));
+    ASSERT_EQ(GDEFSTOR_OK, import(dst, *zip, &record));
+    EXPECT_EQ("new", read(dst));
+    ModelClose(dst);
+  }
+  /* The snapshot's own record of that name is replaced. */
+  GDEFSTOR_Write * w = nullptr;
+  ASSERT_EQ(GDEFSTOR_OK,
+      gdefstor_write_begin(src, kTenant, 2, nullptr, &w));
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_record_put(w, "core.mark", 9, "k", 1,
+      "core/1", 6, reinterpret_cast<const uint8_t *>("old"), 3));
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_write_commit(w));
+  const std::string held = exported(src);
+  GDEFSTOR_Store * dst = nullptr;
+  ASSERT_EQ(GDEFSTOR_OK, ModelOpen(&dst, nullptr));
+  ASSERT_EQ(GDEFSTOR_OK, import(dst, held, &record));
+  EXPECT_EQ("new", read(dst));
+  /* Refused, as the tenant is not empty now: the record is left as it was. */
+  record.bytes = reinterpret_cast<const uint8_t *>("two");
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, import(dst, full, &record));
+  EXPECT_EQ("new", read(dst));
+  /* A record the store refuses takes the whole import with it. */
+  GDEFSTOR_Store * other = nullptr;
+  ASSERT_EQ(GDEFSTOR_OK, ModelOpen(&other, nullptr));
+  record.schema_len = 0;
+  EXPECT_NE(GDEFSTOR_OK, import(other, full, &record));
+  record.schema_len = 6;
+  record.size = 1;
+  EXPECT_EQ(GDEFSTOR_ERR_INVALID, import(other, full, &record));
+  record.size = sizeof record;
+  EXPECT_EQ(GDEFSTOR_OK, import(other, full, &record))
+      << "nothing was left behind";
+  ModelClose(other);
+  ModelClose(dst);
+  ModelClose(src);
+}
+
 TEST_F(ModelSnapshot, AnEmptyTenantHasNoEntityPart) {
   std::string zip = snapshot_fixture::Export(store, kTenant);
   auto members = ZipMembers(zip);

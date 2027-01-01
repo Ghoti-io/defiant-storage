@@ -302,6 +302,36 @@ GDEFSTOR_API GDEFSTOR_Result gdefstor_snapshot_import_explain(
     const uint8_t * bytes, size_t len, const GDEFSTOR_Limits * limits,
     char ** out_reason, size_t * out_reason_len);
 
+/** @brief A record a caller puts in the write that imports a snapshot. */
+typedef struct GDEFSTOR_SnapshotRecord {
+  size_t size;           ///< `sizeof(GDEFSTOR_SnapshotRecord)`.
+  const char * ns;       ///< As gdefstor_record_put() takes it.
+  size_t ns_len;         ///< Its length.
+  const char * key;      ///< As gdefstor_record_put() takes it.
+  size_t key_len;        ///< Its length.
+  const char * schema;   ///< The record's schema stamp.
+  size_t schema_len;     ///< Its length.
+  const uint8_t * bytes; ///< The record's value.
+  size_t len;            ///< Its length.
+} GDEFSTOR_SnapshotRecord;
+
+/**
+ * @brief As gdefstor_snapshot_import_explain(), with one record of the
+ * caller's written in the same write.
+ *
+ * The record is there exactly when the import is: a refusal or a failure
+ * leaves neither, and no failure between the two is possible. It replaces a
+ * record of the same namespace and key that the snapshot holds. A snapshot
+ * with no entity part is committed for the record alone. A NULL @p record
+ * is gdefstor_snapshot_import_explain(); one whose `size` is not this
+ * struct's is ::GDEFSTOR_ERR_INVALID.
+ */
+GDEFSTOR_API GDEFSTOR_Result gdefstor_snapshot_import_with_record(
+    GDEFSTOR_Store * store, const char * tenant, size_t tenant_len,
+    const uint8_t * bytes, size_t len, const GDEFSTOR_Limits * limits,
+    const GDEFSTOR_SnapshotRecord * record, char ** out_reason,
+    size_t * out_reason_len);
+
 #ifdef __cplusplus
 }
 #endif
